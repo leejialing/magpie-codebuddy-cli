@@ -78,6 +78,27 @@ test('authentication and transport errors retain the account and do not expose u
   }
 })
 
+test('a pasted non-JWT access token meters credits without an X-User-Id header', async () => {
+  // Two segments, so tokenIdentity finds no claims and no uid. Mirrors a real
+  // pasted token shape without using any credential.
+  const pasted = 'pastedAccessToken.signature'
+  let calls = 0
+  const usage = await creditUsage(pasted, { now, fetch: async (url, init) => {
+    calls++
+    assert.equal(url, 'https://www.codebuddy.cn/v2/billing/meter/get-user-resource')
+    assert.equal('X-User-Id' in init.headers, false)
+    assert.equal(init.headers.Authorization, `Bearer ${pasted}`)
+    return response([
+      grant(100, '40.5', { ResourceId: 'one' }),
+      grant(50, 10, { ResourceId: 'two' }),
+    ])
+  } })
+  assert.equal(calls, 1)
+  assert.equal(usage.error, undefined)
+  assert.equal(usage.windows[0].limit, 150)
+  assert.equal(usage.windows[0].amount, 99.5)
+})
+
 test('concurrent account refreshes use only their own scoped credentials', async t => {
   const original = globalThis.fetch
   const seen = []
