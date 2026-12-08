@@ -112,3 +112,69 @@ test("the session configuration changes when the cwd changes", (t) => {
   assert.equal(sessionConfiguration({ ...base, cwd: dir }), a, "the same cwd must find the same process")
   assert.notEqual(sessionConfiguration({ ...base, cwd: other }), a)
 })
+
+test("the x-magpie-work-dir header names the directory", (t) => {
+  const dir = tempDir(t)
+  const other = tempDir(t)
+  withEnv(other, () =>
+    assert.equal(resolveCwd({ messages: [] }, { "x-magpie-work-dir": encodeURIComponent(dir) }), dir))
+})
+
+test("the header is read from a Headers instance too", (t) => {
+  const dir = tempDir(t)
+  const headers = new Headers({ "x-magpie-work-dir": encodeURIComponent(dir) })
+  withEnv(undefined, () => assert.equal(resolveCwd({ messages: [] }, headers), dir))
+})
+
+test("the header's name matches whatever case the field map uses", (t) => {
+  const dir = tempDir(t)
+  withEnv(undefined, () =>
+    assert.equal(resolveCwd({ messages: [] }, { "X-Magpie-Work-Dir": encodeURIComponent(dir) }), dir))
+})
+
+test("metadata.cwd wins over the header when both name different directories", (t) => {
+  const dir = tempDir(t)
+  const declared = tempDir(t)
+  withEnv(undefined, () =>
+    assert.equal(
+      resolveCwd({ metadata: { cwd: dir } }, { "x-magpie-work-dir": encodeURIComponent(declared) }),
+      dir,
+    ))
+})
+
+test("an unusable header directory fails the request with 400 and names the header", (t) => {
+  const dir = tempDir(t)
+  const missing = join(dir, "nope")
+  withEnv(undefined, () => {
+    const { status, message } = thrownStatus(() =>
+      resolveCwd({ messages: [] }, { "x-magpie-work-dir": encodeURIComponent(missing) }))
+    assert.equal(status, 400)
+    assert.match(message, /x-magpie-work-dir/)
+    assert.match(message, /does not exist/)
+  })
+})
+
+test("a relative directory from the header fails with 400", () => {
+  withEnv(undefined, () => {
+    const { status, message } = thrownStatus(() =>
+      resolveCwd({ messages: [] }, { "x-magpie-work-dir": encodeURIComponent("relative/dir") }))
+    assert.equal(status, 400)
+    assert.match(message, /x-magpie-work-dir/)
+    assert.match(message, /absolute/)
+  })
+})
+
+test("an illegal percent escape fails with 400 and names the header", () => {
+  withEnv(undefined, () => {
+    const { status, message } = thrownStatus(() =>
+      resolveCwd({ messages: [] }, { "x-magpie-work-dir": "%" }))
+    assert.equal(status, 400)
+    assert.match(message, /x-magpie-work-dir/)
+    assert.match(message, /percent-encoded/)
+  })
+})
+
+test("an empty header falls back like an absent one", (t) => {
+  const dir = tempDir(t)
+  withEnv(dir, () => assert.equal(resolveCwd({ messages: [] }, { "x-magpie-work-dir": "" }), dir))
+})
