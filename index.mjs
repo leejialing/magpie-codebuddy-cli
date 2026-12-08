@@ -1034,36 +1034,62 @@ async function handleCountTokens(body) {
 
 // ---- the session's working directory ------------------------------------
 
+// Magpie adds this header to every request it forwards to a provider, and it
+// survives the OpenAI → Anthropic body conversion, where `metadata` does not.
+const WORK_DIR_HEADER = "x-magpie-work-dir"
+
+// One header of a request, from a `Headers` instance or a plain field map. The
+// loader sees both: a `Request` carries `Headers`, a plain `init` an object.
+function headerValue(headers, name) {
+  if (!headers) return undefined
+  if (typeof headers.get === "function") return headers.get(name) ?? undefined
+  for (const [key, value] of Object.entries(headers)) {
+    if (key.toLowerCase() === name) return Array.isArray(value) ? value.join(", ") : String(value)
+  }
+  return undefined
+}
+
 /**
  * The directory the CLI session works in.
  *
  * Magpie runs the plugin host under its own cwd — `/` when the app was started
  * from Finder — so the CLI's native tools would work there instead of in the
- * client's project. A request names its own directory in `metadata.cwd`, the one
- * body field Magpie passes through untouched; `CODEBUDDY_BRIDGE_CWD` is the
+ * client's project. Two channels name one: `metadata.cwd`, which survives only
+ * the Anthropic entry, and `x-magpie-work-dir`, a header Magpie puts on every
+ * request it forwards, OpenAI chat included. `CODEBUDDY_BRIDGE_CWD` is the
  * default. An unusable directory fails the request: falling back to the host's
  * cwd would quietly read and write in the wrong tree.
  */
-function resolveCwd(body) {
+function resolveCwd(body, headers) {
   const override = body?.metadata?.cwd
-  const fromRequest = override !== undefined && override !== null && override !== ""
-  const raw = fromRequest ? override : process.env.CODEBUDDY_BRIDGE_CWD
-  if (raw === undefined || raw === null || raw === "") return process.cwd()
-  const status = fromRequest ? 400 : 500
-  const name = fromRequest ? "metadata.cwd" : "CODEBUDDY_BRIDGE_CWD"
+  const fromBody = override !== undefined && override !== null && override !== ""
+  const header = fromBody ? undefined : headerValue(headers, WORK_DIR_HEADER)
+  const fromHeader = header !== undefined && header !== ""
+  const status = fromBody || fromHeader ? 400 : 500
+  const name = fromBody ? "metadata.cwd" : fromHeader ? WORK_DIR_HEADER : "CODEBUDDY_BRIDGE_CWD"
   const failed = (reason) => Object.assign(
     new Error(`the CLI session directory is unusable: ${reason}`),
     { statusCode: status },
   )
-  if (typeof raw !== "string" || !isAbsolute(raw)) throw failed(`${name} must be an absolute path, got ${JSON.stringify(raw)}`)
+  const raw = fromBody ? override : fromHeader ? header : process.env.CODEBUDDY_BRIDGE_CWD
+  if (raw === undefined || raw === null || raw === "") return process.cwd()
+  let path = raw
+  if (fromHeader) {
+    try {
+      path = decodeURIComponent(raw)
+    } catch {
+      throw failed(`${name} is not a percent-encoded path, got ${JSON.stringify(raw)}`)
+    }
+  }
+  if (typeof path !== "string" || !isAbsolute(path)) throw failed(`${name} must be an absolute path, got ${JSON.stringify(path)}`)
   let stat
   try {
-    stat = fs.statSync(raw)
+    stat = fs.statSync(path)
   } catch {
-    throw failed(`${name} points at ${raw}, which does not exist`)
+    throw failed(`${name} points at ${path}, which does not exist`)
   }
-  if (!stat.isDirectory()) throw failed(`${name} points at ${raw}, which is not a directory`)
-  return resolve(raw)
+  if (!stat.isDirectory()) throw failed(`${name} points at ${path}, which is not a directory`)
+  return resolve(path)
 }
 
 // What a live process must match to be reused. The cwd belongs here: CodeBuddy
@@ -1082,7 +1108,7 @@ function sessionConfiguration({ tools, allowNative, skipPermissions, cwd, settin
  * turn whose tools just ran (resolve them, keep streaming), and a request whose
  * history no longer matches the live session (start a fresh one).
  */
-async function handleMessages(body, signal, bridge, authToken) {
+async function handleMessages(body, signal, bridge, authToken, headers) {
   validateBody(body)
   const canonical = canonicalBody(body)
 
@@ -1116,7 +1142,7 @@ async function handleMessages(body, signal, bridge, authToken) {
   const skipPermissions = process.env.CODEBUDDY_BRIDGE_SKIP_PERMISSIONS === "1"
   // The directory the CLI works in: the request's override, the env default, or
   // the host's own cwd. Part of `configuration` below, so it selects a process.
-  const cwd = resolveCwd(body)
+  const cwd = resolveCwd(body, headers)
   // `allow` leaves native tools entirely to the CLI. The default hands a native
   // tool over to the client's own tool of the same intent, where one exists, so
   // the client sees and approves the call instead of the host running it unseen.
@@ -1545,11 +1571,14 @@ export const CodeBuddyCliPlugin = async () => {
             if (!Array.isArray(body?.messages)) return jsonError(400, "invalid count_tokens request")
             return handleCountTokens(body)
           }
+          // The directory header survives the entry's body conversion, so it is
+          // read from whichever shape carries the headers here.
+          const headers = init.headers ?? input?.headers
           // This request's account, read per call: the same loader serves every
           // account, and Magpie routes between them.
           try {
             const token = await tokenOf(getAuth)
-            const response = await handleMessages(body, init.signal, bridge, token)
+            const response = await handleMessages(body, init.signal, bridge, token, headers)
             if (body.stream === false && response.ok) {
               return new Response(JSON.stringify(await collectJson(response.body)), {
                 status: 200,

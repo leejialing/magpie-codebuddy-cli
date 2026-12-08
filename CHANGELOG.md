@@ -2,7 +2,9 @@
 
 ## 未发布
 
-- CLI 会话的工作目录改为可指定：请求的 `metadata.cwd` 优先，其次环境变量 `CODEBUDDY_BRIDGE_CWD`，最后才是插件宿主的 `process.cwd()`。原生 Bash、Read、Edit、Write 因此能在客户端项目目录里执行，不必依赖宿主从哪里启动。目录必须是已存在的绝对路径，否则请求直接失败（`metadata.cwd` 400，环境变量错误 500）；目录参与会话身份，换目录开新进程。
+- CLI 会话的工作目录改为可指定：请求指定的目录优先，其次环境变量 `CODEBUDDY_BRIDGE_CWD`，最后才是插件宿主的 `process.cwd()`。原生 Bash、Read、Edit、Write 因此能在客户端项目目录里执行，不必依赖宿主从哪里启动。目录必须是已存在的绝对路径，否则请求直接失败（请求来源 400，环境变量错误 500）；目录参与会话身份，换目录开新进程。
+- OpenAI chat 入口也能指定 CLI 会话的工作目录：`x-magpie-work-dir` 请求头作为 `metadata.cwd` 之后的来源（`decodeURIComponent` 后校验），两者同时存在且不一致时 `metadata.cwd` 赢。来源不可用时仍直接失败，错误信息点名来源。
+- README 说明 `metadata.cwd` 只对 Anthropic 请求体生效，OpenAI chat 入口以 `x-magpie-work-dir` 为准，以及两者的语义差别。
 - README 同步工作目录与 `CODEBUDDY_BRIDGE_CWD` 的说明。
 
 ## v0.1.7
