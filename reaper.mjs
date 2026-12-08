@@ -55,11 +55,11 @@ export function installAcpExitReaper() {
 
 // The process table, one `pid ppid command` line per process.
 //
-// `-ww` is load-bearing on macOS: BSD ps truncates `command` to the terminal
-// width (80 columns when there is no tty), which can cut a long install path
-// before its `--acp` argument and make the sweep below skip a live orphan.
-// GNU ps does not truncate through a pipe, so the flag is a no-op there. `-A`
-// selects every process on both implementations.
+// The flags are the BSD/GNU common subset: -A selects every process, and -ww
+// pins the width regardless of COLUMNS or the window size. macOS already
+// prints unlimited columns when stdout is a pipe, so -ww is insurance against
+// a caller-set COLUMNS rather than a fix for observed truncation; GNU ps
+// treats a repeated -w the same way.
 export const PS_ARGS = ["-A", "-ww", "-o", "pid=,ppid=,command="]
 
 // A process is an orphan when its parent is gone. On macOS and a plain Linux

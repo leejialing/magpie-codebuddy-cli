@@ -58,8 +58,8 @@ test("a missing /proc falls back to init instead of failing", () => {
 })
 
 test("the process table is read untruncated", () => {
-  // BSD ps cuts `command` to the window width without -ww; macOS install paths
-  // are long enough for that to hide the --acp argument.
+  // -ww pins the width so COLUMNS or the window size cannot cut a long install
+  // path before its --acp argument.
   assert.deepEqual(PS_ARGS, ["-A", "-ww", "-o", "pid=,ppid=,command="])
 })
 
