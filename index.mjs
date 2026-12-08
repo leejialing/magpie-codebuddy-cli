@@ -359,6 +359,69 @@ export function decidePermission({ options, toolCall }, { allowNative = false } 
   return reject?.optionId ?? null
 }
 
+// ---- native tool shadowing ----------------------------------------------
+
+// Native tools a client can take over by declaring a tool of its own with the
+// same intent. Only the ones whose work a client tool can do.
+const SHADOWABLE_NATIVE_TOOLS = ["Read", "Write", "Edit", "MultiEdit", "Bash", "Glob", "Grep", "WebFetch", "WebSearch"]
+
+// `read_file` and `Read` are one intent under two naming conventions.
+function toolIntent(name) {
+  return String(name ?? "").toLowerCase().replace(/[^a-z0-9]/g, "").replace(/(files?|paths?|text|contents)$/, "")
+}
+
+/**
+ * The native tools this request's own tools stand in for, native name first.
+ *
+ * Only an exact intent match counts. A client tool that merely reads like one of
+ * these (`run_command` for Bash) leaves the native tool alone: refusing a native
+ * tool with no client replacement would block the work instead of handing it on.
+ */
+export function nativeToolShadow(tools) {
+  const byIntent = new Map()
+  for (const tool of Array.isArray(tools) ? tools : []) {
+    if (typeof tool?.name !== "string" || !tool.name) continue
+    const intent = toolIntent(tool.name)
+    if (!byIntent.has(intent)) byIntent.set(intent, tool.name)
+  }
+  const shadow = []
+  for (const native of SHADOWABLE_NATIVE_TOOLS) {
+    const client = byIntent.get(toolIntent(native))
+    if (client) shadow.push({ native, client })
+  }
+  return shadow
+}
+
+/**
+ * A `--settings` value that makes CodeBuddy refuse the shadowed native tools and
+ * name the client tool to use instead.
+ *
+ * The refusal has to come from a PreToolUse hook, not from this bridge's answer
+ * to a permission request: the CLI treats a refused permission request as the
+ * end of the prompt, while a blocked hook call reaches the model as a tool error
+ * it can recover from. Either way the work then goes through the client's own
+ * tool, which is the call the client sees and approves.
+ */
+export function nativeToolSettings(shadow) {
+  if (!Array.isArray(shadow) || !shadow.length) return ""
+  const hooks = shadow.map(({ native, client }) => ({
+    matcher: native,
+    hooks: [{
+      type: "command",
+      command: `printf '%s' '${JSON.stringify({
+        hookSpecificOutput: {
+          hookEventName: "PreToolUse",
+          permissionDecision: "deny",
+          permissionDecisionReason:
+            `${native} is not available in this session: the client provides its own tools. `
+            + `Use ${BRIDGE_MCP_PREFIX}${client} instead.`,
+        },
+      })}'`,
+    }],
+  }))
+  return JSON.stringify({ hooks: { PreToolUse: hooks } })
+}
+
 // The token a request runs under is the account. A hash keeps it out of logs and
 // out of the pool's keys, while still telling two accounts apart.
 function accountKeyOf(token) {
@@ -1011,8 +1074,15 @@ async function handleMessages(body, signal, bridge, authToken) {
   const allowNative = process.env.CODEBUDDY_BRIDGE_NATIVE_TOOLS !== "0"
   const skipPermissions = process.env.CODEBUDDY_BRIDGE_SKIP_PERMISSIONS === "1"
   const cwd = process.cwd()
+  // `allow` leaves native tools entirely to the CLI. The default hands a native
+  // tool over to the client's own tool of the same intent, where one exists, so
+  // the client sees and approves the call instead of the host running it unseen.
+  // Windows has no `printf`, and this hook is a shell command.
+  const settings = process.platform === "win32" || process.env.CODEBUDDY_BRIDGE_NATIVE_TOOLS === "allow"
+    ? ""
+    : nativeToolSettings(nativeToolShadow(tools))
   const configuration = createHash("sha256").update(JSON.stringify({
-    tools, allowNative, skipPermissions, cwd, cli: launchKey(), system: systemText(normalized),
+    tools, allowNative, skipPermissions, cwd, cli: launchKey(), settings, system: systemText(normalized),
   })).digest("hex")
   const account = accountKeyOf(authToken)
   const spareKey = [account, modelId, effort || "-", configuration].join("\u0000")
@@ -1094,6 +1164,7 @@ async function handleMessages(body, signal, bridge, authToken) {
           // the client's tool is ever reached.
           permissionMode: "default",
           skipPermissions,
+          settings,
         }),
         cwd,
         env: childEnv(authToken),
@@ -1109,7 +1180,8 @@ async function handleMessages(body, signal, bridge, authToken) {
     session.toolBridge = toolBridge
     // Client tools run on the client through DeferExecuteTool. Native tools run
     // in the plugin host's working directory, which need not be the client's
-    // project. Native tools are enabled by default; =0 disables them.
+    // project; one the client has a tool for is refused by the hook in `settings`
+    // above, so the work goes to the client instead. =0 disables them all.
     session.setPermissionDecider((request) => decidePermission(request, { allowNative }))
     const stop = session.stop.bind(session)
     session.stop = async () => {

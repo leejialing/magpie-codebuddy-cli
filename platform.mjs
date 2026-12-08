@@ -405,7 +405,7 @@ export async function codebuddyVersion(launch, { timeoutMs = 15000 } = {}) {
  * Build the ACP argv for the CLI. Exported so the plugin and its tests agree on
  * the exact flag order and on which flags are omitted.
  *
- * @param {{model?: string, tools?: string, permissionMode?: string, effort?: string, sessionPersistence?: boolean, skipPermissions?: boolean}} [options]
+ * @param {{model?: string, tools?: string, permissionMode?: string, effort?: string, sessionPersistence?: boolean, skipPermissions?: boolean, settings?: string}} [options]
  * @returns {string[]}
  */
 export function codebuddyLaunchArgs({
@@ -415,6 +415,7 @@ export function codebuddyLaunchArgs({
   effort,
   sessionPersistence,
   skipPermissions,
+  settings,
 } = {}) {
   const args = [
     '--acp',
@@ -434,10 +435,13 @@ export function codebuddyLaunchArgs({
     args.push('--permission-mode', permissionMode)
   }
 
+  if (!UNSET(settings)) {
+    args.push('--settings', settings)
+  }
+
   if (!UNSET(model)) {
     args.push('--model', model)
   }
-
   if (!UNSET(effort)) {
     args.push('--effort', effort)
   }
