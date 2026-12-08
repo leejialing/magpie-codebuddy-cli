@@ -23,6 +23,14 @@ test("only reparented codebuddy ACP processes are reaped", () => {
   assert.deepEqual(parseOrphanPids(sample), [123, 127])
 })
 
+test("an orphan adopted by the user manager is still reaped", () => {
+  const sample = [
+    "  201  1144 /home/ubuntu/.npm-global/bin/codebuddy --acp --acp-transport stdio",
+    "  202  9999 /home/ubuntu/.npm-global/bin/codebuddy --acp --acp-transport stdio",
+  ].join("\n")
+  assert.deepEqual(parseOrphanPids(sample, new Set([1, 1144])), [201])
+})
+
 test("a tracked child is untracked without being killed", () => {
   trackAcpChild(4242)
   assert.deepEqual(trackedAcpChildren(), [4242])

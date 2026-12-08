@@ -5,6 +5,7 @@
 // normal exit can reap them synchronously, and clear the leftovers of earlier
 // hosts when this one starts.
 import { execFile } from "node:child_process"
+import fs from "node:fs"
 import process from "node:process"
 
 const live = new Set()
@@ -53,15 +54,55 @@ export function installAcpExitReaper() {
 }
 
 // `ps -eo pid=,ppid=,command=` output: pid, parent pid, command line.
-export function parseOrphanPids(text) {
+//
+// A process is an orphan when its parent is gone. On macOS and a plain Linux
+// session that means PID 1, but systemd marks its user manager a child
+// subreaper: under `magpie-gateway.service` a plugin host killed on reload
+// leaves its CLI children to `systemd --user`, not init. Callers pass the pids
+// that adopt orphans here (see `adopterPids`); 1 is always included.
+export function parseOrphanPids(text, adopters = new Set([1])) {
   const pids = []
   for (const line of String(text ?? "").split("\n")) {
     const match = /^\s*(\d+)\s+(\d+)\s+(.*)$/.exec(line)
     if (!match) continue
     const [, pid, ppid, command] = match
-    if (Number(ppid) !== 1) continue
+    const parent = Number(ppid)
+    if (parent !== 1 && !adopters.has(parent)) continue
     if (!/codebuddy/i.test(command) || !/--acp\b/.test(command)) continue
     pids.push(Number(pid))
+  }
+  return pids
+}
+
+// The processes that would adopt this one's children if it died: PID 1, and a
+// systemd user manager, which is a child subreaper (`systemd --user` keeps the
+// CLI children of a killed plugin host instead of handing them to init). Other
+// ancestors are alive and own their children, so they are not adopters.
+export function adopterPids(pid = process.pid) {
+  const pids = new Set([1])
+  let current = pid
+  for (let hops = 0; hops < 64; hops++) {
+    let ppid
+    try {
+      const stat = fs.readFileSync(`/proc/${current}/stat`, "utf8")
+      ppid = Number(stat.slice(stat.lastIndexOf(")") + 2).split(" ")[1])
+    } catch {
+      break
+    }
+    if (!Number.isInteger(ppid) || ppid <= 0 || ppid === 1) break
+    let comm = ""
+    let cmdline = ""
+    try {
+      comm = fs.readFileSync(`/proc/${ppid}/comm`, "utf8").trim()
+      cmdline = fs.readFileSync(`/proc/${ppid}/cmdline`, "utf8")
+    } catch {
+      break
+    }
+    if (comm === "systemd" && cmdline.includes("--user")) {
+      pids.add(ppid)
+      break
+    }
+    current = ppid
   }
   return pids
 }
@@ -85,7 +126,7 @@ export function reapOrphanedAcpChildren({ ps = runPs } = {}) {
   if (!reapOnce) {
     reapOnce = ps()
       .then((text) => {
-        const pids = parseOrphanPids(text).filter((pid) => pid !== process.pid)
+        const pids = parseOrphanPids(text, adopterPids()).filter((pid) => pid !== process.pid)
         for (const pid of pids) killPid(pid)
         return pids
       })
