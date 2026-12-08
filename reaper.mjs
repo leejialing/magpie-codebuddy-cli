@@ -1,0 +1,95 @@
+// A CodeBuddy ACP child outlives its plugin host unless the host gets to run
+// dispose(): the CLI keeps running after stdin closes, so a host that is killed
+// (plugin reload, crash, SIGKILL) leaves `codebuddy --acp` processes reparented
+// to init, each holding a few hundred megabytes. Track every child we spawn so a
+// normal exit can reap them synchronously, and clear the leftovers of earlier
+// hosts when this one starts.
+import { execFile } from "node:child_process"
+import process from "node:process"
+
+const live = new Set()
+let exitReaperInstalled = false
+let reapOnce = null
+
+export function trackAcpChild(pid) {
+  if (Number.isInteger(pid) && pid > 1) live.add(pid)
+}
+
+export function untrackAcpChild(pid) {
+  live.delete(pid)
+}
+
+export function trackedAcpChildren() {
+  return [...live]
+}
+
+function killPid(pid) {
+  // The CLI is spawned detached, so it leads its own process group: kill the
+  // group to take any tools it started with it.
+  try {
+    process.kill(-pid, "SIGKILL")
+  } catch {
+    try {
+      process.kill(pid, "SIGKILL")
+    } catch {}
+  }
+}
+
+export function killTrackedAcpChildren() {
+  for (const pid of live) killPid(pid)
+  live.clear()
+}
+
+export function installAcpExitReaper() {
+  if (exitReaperInstalled) return
+  exitReaperInstalled = true
+  process.on("exit", killTrackedAcpChildren)
+  const onSignal = (code) => {
+    killTrackedAcpChildren()
+    process.exit(code)
+  }
+  process.once("SIGTERM", () => onSignal(143))
+  process.once("SIGINT", () => onSignal(130))
+}
+
+// `ps -eo pid=,ppid=,command=` output: pid, parent pid, command line.
+export function parseOrphanPids(text) {
+  const pids = []
+  for (const line of String(text ?? "").split("\n")) {
+    const match = /^\s*(\d+)\s+(\d+)\s+(.*)$/.exec(line)
+    if (!match) continue
+    const [, pid, ppid, command] = match
+    if (Number(ppid) !== 1) continue
+    if (!/codebuddy/i.test(command) || !/--acp\b/.test(command)) continue
+    pids.push(Number(pid))
+  }
+  return pids
+}
+
+function runPs() {
+  return new Promise((resolve, reject) => {
+    execFile("ps", ["-eo", "pid=,ppid=,command="], { timeout: 5000 }, (error, stdout) => {
+      if (error) reject(error)
+      else resolve(stdout)
+    })
+  })
+}
+
+/**
+ * Kill `codebuddy --acp` processes whose parent is gone. Only processes
+ * reparented to init are touched, so a live host's children are never at risk.
+ * Runs at most once per process; never rejects.
+ */
+export function reapOrphanedAcpChildren({ ps = runPs } = {}) {
+  if (process.platform === "win32") return Promise.resolve([])
+  if (!reapOnce) {
+    reapOnce = ps()
+      .then((text) => {
+        const pids = parseOrphanPids(text).filter((pid) => pid !== process.pid)
+        for (const pid of pids) killPid(pid)
+        return pids
+      })
+      .catch(() => [])
+  }
+  return reapOnce
+}

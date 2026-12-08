@@ -28,6 +28,7 @@ import {
   findCodebuddy,
 } from "./platform.mjs"
 import { CodeBuddySignIn, POLL_INTERVAL_S, SignInError, tokenIdentity, validToken } from "./accounts.mjs"
+import { reapOrphanedAcpChildren } from "./reaper.mjs"
 import { SessionPool } from "./session-pool.mjs"
 import { creditUsage } from "./credits.mjs"
 import {
@@ -1443,6 +1444,9 @@ async function collectJson(stream) {
 // ---- the plugin ----------------------------------------------------------
 
 export const CodeBuddyCliPlugin = async () => {
+  // A host that was killed leaves its CLI children behind; clear them before
+  // this host starts adding more.
+  void reapOrphanedAcpChildren()
   const bridge = new Bridge()
   const signIn = new CodeBuddySignIn()
 

@@ -7,6 +7,7 @@
 // This file only speaks the protocol; what a turn means is bridge.mjs's business.
 
 import { spawnCodebuddy } from "./platform.mjs"
+import { installAcpExitReaper, trackAcpChild, untrackAcpChild } from "./reaper.mjs"
 
 const LINE_LIMIT = 64 * 1024 * 1024
 const DEFAULT_START_TIMEOUT_MS = 60_000
@@ -492,6 +493,7 @@ export class CodeBuddySession {
       timer.unref?.()
       child.once("close", finish)
     })
+    untrackAcpChild(pid)
   }
 }
 
@@ -511,7 +513,9 @@ export async function openCodeBuddySession({
   startTimeoutMs = DEFAULT_START_TIMEOUT_MS,
   signal,
 }) {
+  installAcpExitReaper()
   const child = spawnCodebuddy(launch, argv, { cwd, env })
+  trackAcpChild(child.pid)
 
   // Build the session object before the handshake so the metadata notification
   // that arrives before session/new has somewhere to go.
