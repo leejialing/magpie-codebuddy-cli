@@ -53,8 +53,15 @@ export function installAcpExitReaper() {
   process.once("SIGINT", () => onSignal(130))
 }
 
-// `ps -eo pid=,ppid=,command=` output: pid, parent pid, command line.
+// The process table, one `pid ppid command` line per process.
 //
+// `-ww` is load-bearing on macOS: BSD ps truncates `command` to the terminal
+// width (80 columns when there is no tty), which can cut a long install path
+// before its `--acp` argument and make the sweep below skip a live orphan.
+// GNU ps does not truncate through a pipe, so the flag is a no-op there. `-A`
+// selects every process on both implementations.
+export const PS_ARGS = ["-A", "-ww", "-o", "pid=,ppid=,command="]
+
 // A process is an orphan when its parent is gone. On macOS and a plain Linux
 // session that means PID 1, but systemd marks its user manager a child
 // subreaper: under `magpie-gateway.service` a plugin host killed on reload
@@ -78,13 +85,22 @@ export function parseOrphanPids(text, adopters = new Set([1])) {
 // systemd user manager, which is a child subreaper (`systemd --user` keeps the
 // CLI children of a killed plugin host instead of handing them to init). Other
 // ancestors are alive and own their children, so they are not adopters.
-export function adopterPids(pid = process.pid) {
+//
+// Only Linux has /proc and subreapers; macOS hands every orphan to launchd
+// (PID 1), so the probe is skipped there instead of relying on readFileSync to
+// fail. `readFileSync` is injectable so the no-/proc path can be tested on a
+// machine that has /proc.
+export function adopterPids(
+  pid = process.pid,
+  { platform = process.platform, readFileSync = fs.readFileSync } = {},
+) {
   const pids = new Set([1])
+  if (platform !== "linux") return pids
   let current = pid
   for (let hops = 0; hops < 64; hops++) {
     let ppid
     try {
-      const stat = fs.readFileSync(`/proc/${current}/stat`, "utf8")
+      const stat = readFileSync(`/proc/${current}/stat`, "utf8")
       ppid = Number(stat.slice(stat.lastIndexOf(")") + 2).split(" ")[1])
     } catch {
       break
@@ -93,8 +109,8 @@ export function adopterPids(pid = process.pid) {
     let comm = ""
     let cmdline = ""
     try {
-      comm = fs.readFileSync(`/proc/${ppid}/comm`, "utf8").trim()
-      cmdline = fs.readFileSync(`/proc/${ppid}/cmdline`, "utf8")
+      comm = readFileSync(`/proc/${ppid}/comm`, "utf8").trim()
+      cmdline = readFileSync(`/proc/${ppid}/cmdline`, "utf8")
     } catch {
       break
     }
@@ -107,9 +123,11 @@ export function adopterPids(pid = process.pid) {
   return pids
 }
 
-function runPs() {
+// The table can exceed execFile's 1 MiB default on a busy host with long
+// command lines; a silently truncated table would hide orphans.
+export function readProcessTable() {
   return new Promise((resolve, reject) => {
-    execFile("ps", ["-eo", "pid=,ppid=,command="], { timeout: 5000 }, (error, stdout) => {
+    execFile("ps", PS_ARGS, { timeout: 5000, maxBuffer: 8 * 1024 * 1024 }, (error, stdout) => {
       if (error) reject(error)
       else resolve(stdout)
     })
@@ -118,10 +136,11 @@ function runPs() {
 
 /**
  * Kill `codebuddy --acp` processes whose parent is gone. Only processes
- * reparented to init are touched, so a live host's children are never at risk.
- * Runs at most once per process; never rejects.
+ * reparented to init (or to a systemd user manager) are touched, so a live
+ * host's children are never at risk. Runs at most once per process; never
+ * rejects.
  */
-export function reapOrphanedAcpChildren({ ps = runPs } = {}) {
+export function reapOrphanedAcpChildren({ ps = readProcessTable } = {}) {
   if (process.platform === "win32") return Promise.resolve([])
   if (!reapOnce) {
     reapOnce = ps()

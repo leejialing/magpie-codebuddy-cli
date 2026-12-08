@@ -334,7 +334,7 @@ export CODEBUDDY_BRIDGE_MAX_PROCS=4
 | 图片或文档失败 | 图片需内联且模型支持；PDF、音视频不能按原生媒体转发，文字文档支持范围见上表 |
 | 余额查询报错 | 检查该账号授权与账号服务连接。不会自动改用其他账号或显示假零余额 |
 | 固定版本更新后仍是旧版 | 检查安装源是否仍固定旧标签；在插件页确认版本，按新的发布标签重新安装 |
-| 重载插件后残留多个 `magpie-bun` / `codebuddy --acp` 进程 | 宿主被强制终止时 CLI 子进程会失去父进程。插件启动时会回收 `PPID=1` 的残留，正常退出时也会同步清理；仍有残留可手动结束 `PPID=1` 的 `codebuddy --acp` |
+| 重载插件后残留多个 `magpie-bun` / `codebuddy --acp` 进程 | 宿主被强制终止时 CLI 子进程会失去父进程。插件启动时会回收 `PPID=1` 的残留；systemd 用户会话会先收养这些子进程，因此这类残留也一并回收。正常退出时同步清理；仍有残留可手动结束父进程已消失的 `codebuddy --acp` |
 
 问题反馈请使用 [GitHub Issues](https://github.com/liubaicai/magpie-codebuddy-cli/issues)，提供插件、Magpie、CLI、Node 和操作系统版本，以及脱敏后的错误、复现步骤。不要提交 token、Magpie 调用密钥或完整账号凭据文件。
 
