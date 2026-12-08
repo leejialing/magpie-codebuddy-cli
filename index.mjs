@@ -717,27 +717,24 @@ function anthropicStream(session, turn, body, msgId, signal) {
           if (event.type === "thinking") {
             // CodeBuddy's thought stream, which is what makes the wait visible.
             //
-            // A gateway in front of this plugin drops thinking blocks unless the
-            // *client's own* request asked for thinking (`thinking.type` present
-            // and not "disabled"). When the client did not ask, sending thinking
-            // would be discarded and the user would see nothing while the model
-            // works — the silence this bridge is meant to remove. In that case the
-            // thought text goes out as the answer instead.
-            const thinkingType = body.thinking?.type
-            if (thinkingType === "disabled") continue
-            const askedForThinking = thinkingType === "enabled" || thinkingType === "adaptive"
-            if (askedForThinking) {
-              // Magpie holds untrusted reasoning until ordinary content begins.
-              // Only after a real thought arrives, emit one whitespace text block
-              // to release that hold. Empty text/pings do not release it. Keep
-              // nonstream responses and already-started answers unchanged.
-              if (event.text && !open && content.length === 0 && body.stream !== false &&
-                  process.env.CODEBUDDY_BRIDGE_THINKING_LEAD !== "0") {
-                emitDelta("text", STREAM_THINKING_LEAD)
-                emittedOutput -= STREAM_THINKING_LEAD.length // not model output
-              }
-              emitDelta("thinking", event.text)
-            } else continue // do not replay the thought stream as the answer
+            // Whether a client sees it is Magpie's decision, not this bridge's:
+            // Magpie holds reasoning back from clients that did not ask and shows
+            // it to the ones that did. The bridge cannot make that call — Magpie
+            // strips `thinking` and the reasoning effort from an OpenAI-shaped
+            // request before it arrives here — so the thought text always goes to
+            // the thinking channel. It must never go out as the answer: that mixes
+            // reasoning into the reply, which is what this bridge used to do.
+            if (body.thinking?.type === "disabled") continue
+            // Magpie holds untrusted reasoning until ordinary content begins.
+            // Only after a real thought arrives, emit one whitespace text block
+            // to release that hold. Empty text/pings do not release it. Keep
+            // nonstream responses and already-started answers unchanged.
+            if (event.text && !open && content.length === 0 && body.stream !== false &&
+                process.env.CODEBUDDY_BRIDGE_THINKING_LEAD !== "0") {
+              emitDelta("text", STREAM_THINKING_LEAD)
+              emittedOutput -= STREAM_THINKING_LEAD.length // not model output
+            }
+            emitDelta("thinking", event.text)
             continue
           }
           if (event.type === "usage") continue
