@@ -289,6 +289,7 @@ Magpie 的 Provider Concurrency 和本插件的进程上限是两处设置，可
 | `CODEBUDDY_PATH` / `CODEBUDDY_BIN` | PATH 查找 | 指定 CLI 入口。`CODEBUDDY_PATH` 优先；显式路径不可用时直接报错，不另找其他 CLI |
 | `CODEBUDDY_BRIDGE_MAX_PROCS` | `8` | 每个插件实例的 CLI 进程总上限 |
 | `CODEBUDDY_BRIDGE_IDLE_MS` | `600000` | 空闲进程回收时限，单位毫秒 |
+| `CODEBUDDY_BRIDGE_PREWARM` | 关闭 | 设 `1` 预启动一个空闲 ACP，缩短下一轮启动延迟；代价是多常驻一个 CLI 进程 |
 | `CODEBUDDY_BRIDGE_QUEUE_MS` | `300000` | 同一对话排队时限，超时返回 503 |
 | `CODEBUDDY_BRIDGE_FIRST_EVENT_MS` | `2500` | 流开始前检查早期错误的等待窗口，不是任务超时 |
 | `CODEBUDDY_BRIDGE_THINKING_LEAD` | 开启 | 首个真实思考后发送空格正文以放行缓冲，设 `0` 关闭 |

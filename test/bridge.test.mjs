@@ -87,11 +87,13 @@ test("adaptive high reaches the CLI without reusing a low-effort spare", async (
   const argvRecord = join(recordsDir, "argv.jsonl")
   const { dir, launcher } = fakeLaunch({ argvRecord, prompts: [{ text: ["answer"] }] })
   process.env.CODEBUDDY_PATH = launcher
+  process.env.CODEBUDDY_BRIDGE_PREWARM = "1"
   const { CodeBuddyCliPlugin } = await import(`../index.mjs?effort=${Date.now()}`)
   const hooks = await CodeBuddyCliPlugin()
   t.after(async () => {
     await hooks.dispose?.()
     delete process.env.CODEBUDDY_PATH
+    delete process.env.CODEBUDDY_BRIDGE_PREWARM
     rmSync(dir, { recursive: true, force: true })
     rmSync(recordsDir, { recursive: true, force: true })
   })
@@ -113,9 +115,15 @@ test("adaptive high reaches the CLI without reusing a low-effort spare", async (
 test("new model or tool schema cannot inherit the previous session or spare", async (t) => {
   const { dir, launcher, record } = fakeLaunch({ prompts: [{ text: ["ok"] }] })
   process.env.CODEBUDDY_PATH = launcher
+  process.env.CODEBUDDY_BRIDGE_PREWARM = "1"
   const { CodeBuddyCliPlugin } = await import(`../index.mjs?tools=${Date.now()}`)
   const hooks = await CodeBuddyCliPlugin()
-  t.after(async () => { await hooks.dispose(); delete process.env.CODEBUDDY_PATH; rmSync(dir, { recursive: true, force: true }) })
+  t.after(async () => {
+    await hooks.dispose()
+    delete process.env.CODEBUDDY_PATH
+    delete process.env.CODEBUDDY_BRIDGE_PREWARM
+    rmSync(dir, { recursive: true, force: true })
+  })
   const cases = [["hy3", "city"], ["deepseek-v4.1-flash", "city"], ["deepseek-v4.1-flash", "zip"]]
   const sessions = []
   for (const [model, property] of cases) {

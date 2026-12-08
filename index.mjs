@@ -29,7 +29,7 @@ import {
 } from "./platform.mjs"
 import { CodeBuddySignIn, POLL_INTERVAL_S, SignInError, tokenIdentity, validToken } from "./accounts.mjs"
 import { reapOrphanedAcpChildren } from "./reaper.mjs"
-import { SessionPool } from "./session-pool.mjs"
+import { SessionPool, prewarmEnabled } from "./session-pool.mjs"
 import { creditUsage } from "./credits.mjs"
 import {
   UnsupportedContent,
@@ -1328,7 +1328,7 @@ async function handleMessages(body, signal, bridge, authToken, headers) {
     await bridge.retireTurn(session.turn).catch(() => {})
     throw error
   }
-  void bridge.pool.prewarm(factory, spareKey)
+  if (prewarmEnabled()) void bridge.pool.prewarm(factory, spareKey)
 
   // A turn that fails before producing anything (a refused account, say) must
   // answer with a real HTTP status, which a stream that has already started
