@@ -231,11 +231,13 @@ curl -N http://127.0.0.1:3425/v1/messages \
 | 工具 | 执行位置 | 默认行为 |
 |---|---|---|
 | 客户端声明的 MCP 工具 | 客户端 | 通过工具轮调用并回传结果 |
-| CodeBuddy 原生 Bash、Read、Edit、Write 等 | **运行 Magpie 的宿主机** | 允许，由 CLI 执行 |
+| CodeBuddy 原生 Bash、Read、Edit、Write 等 | **运行 Magpie 的宿主机** | 客户端声明了同义工具时交给客户端工具，否则由 CLI 执行 |
 
 原生工具的工作目录是插件宿主的 `process.cwd()`，**不保证是客户端项目目录**。远端客户端尤其要区分这两个位置。
 
-希望操作只通过客户端工具时，设置 `CODEBUDDY_BRIDGE_NATIVE_TOOLS=0`，不要同时开启 `CODEBUDDY_BRIDGE_SKIP_PERMISSIONS`。CLI 可能将原生工具拒绝视为本轮取消，不能保证它一定改用客户端工具。
+客户端声明了同义工具时（`read_file` 对应 `Read`、`write_file` 对应 `Write`、`edit_file` 对应 `Edit`、`bash` 对应 `Bash`，以及 `glob`、`grep`、`web_fetch`、`web_search`），插件用 `--settings` 注入一条 `PreToolUse` 钩子拒绝对应的原生工具，拒绝理由指回 `mcp__client-tools__<客户端工具名>`。模型因此改用客户端工具，调用与批准都发生在客户端；钩子拒绝只对模型报错，不会中断本轮。只按同义名称匹配，客户端工具名对不上时原生工具照旧，不会把工作堵死。
+
+设 `CODEBUDDY_BRIDGE_NATIVE_TOOLS=allow` 关闭这一接管，原生工具一律由 CLI 执行。设 `CODEBUDDY_BRIDGE_NATIVE_TOOLS=0` 则拒绝全部原生工具（此时 CLI 可能把拒绝视为本轮取消），不要同时开启 `CODEBUDDY_BRIDGE_SKIP_PERMISSIONS`。Windows 没有 `printf`，钩子不注入，原生工具行为等同于 `allow`。
 
 插件只为会话显式提供自己的 MCP 服务，未强制 `--strict-mcp-config`。CLI 如何加载自身配置和其他 MCP 服务由 CLI 决定，本插件不提供完整配置隔离承诺。
 
@@ -293,7 +295,7 @@ Magpie 的 Provider Concurrency 和本插件的进程上限是两处设置，可
 | `CODEBUDDY_BRIDGE_TOOL_DEADLINE_MS` | `150000` | MCP 工具未完成时发送占位结果的等待时间 |
 | `CODEBUDDY_BRIDGE_TOOL_TIMEOUT_MS` | `1800000` | 每次工具响应后等待有效客户端续接的时限 |
 | `CODEBUDDY_BRIDGE_CATALOG_TTL_MS` | `300000` | 模型目录缓存时长 |
-| `CODEBUDDY_BRIDGE_NATIVE_TOOLS` | 开启 | 设 `0` 拒绝 CodeBuddy 原生工具 |
+| `CODEBUDDY_BRIDGE_NATIVE_TOOLS` | 接管 | 客户端有同义工具时交给客户端执行；`allow` 全部交给 CLI；`0` 拒绝全部原生工具 |
 | `CODEBUDDY_BRIDGE_SKIP_PERMISSIONS` | 关闭 | 设 `1` 添加 `--dangerously-skip-permissions`，仅用于明确可信的环境 |
 | `CODEBUDDY_AUTH_TOKEN` | 未设置 | 无账号回调时的默认 token |
 | `CODEBUDDY_AUTH_TOKEN_FILE` | 未设置 | 同上，读取裸 token 或含 `accessToken` / `auth.accessToken` 的 JSON |
