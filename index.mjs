@@ -737,7 +737,7 @@ function anthropicStream(session, turn, body, msgId, signal) {
                 emittedOutput -= STREAM_THINKING_LEAD.length // not model output
               }
               emitDelta("thinking", event.text)
-            } else emitDelta("text", event.text)
+            } else continue // do not replay the thought stream as the answer
             continue
           }
           if (event.type === "usage") continue
