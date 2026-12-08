@@ -1034,6 +1034,16 @@ async function handleMessages(body, signal, bridge, authToken) {
   // result also carries the assistant turn that asked for it, so its history is
   // necessarily longer than what the session was left with. The held call is the
   // authority on whether it belongs here, not the transcript.
+  // A tool round whose transcript the client rewrote (context compression,
+  // pruned tool output) cannot be resumed on the live process: CodeBuddy still
+  // holds the call against its own copy of the history. That is a changed
+  // transcript, not a different conversation, so retire the turn and let the
+  // code below replay the whole history on a fresh process instead of failing
+  // the request with a 409 (which gateways treat as non-retryable).
+  if (results.length && live?.turn && !live.turn.finished && !live.turn.streaming && !sameHistory(live)) {
+    log("tool result arrived on a rewritten history; replaying on a fresh CodeBuddy process")
+    bridge.finishTurn(live.turn)
+  }
   if (results.length && live?.turn && !live.turn.finished) {
     if (live.turn.streaming || !sameHistory(live)) {
       return jsonError(409, "this tool result does not match the completed response history")
