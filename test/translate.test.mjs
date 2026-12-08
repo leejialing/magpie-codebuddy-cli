@@ -540,6 +540,13 @@ test("native tools stay when the client declares nothing of that intent", () => 
   assert.deepEqual(nativeToolShadow([]), [])
 })
 
+test("a client's shell tool takes the place of Bash", () => {
+  // `shell` is a command runner under another name, so a shell command must run
+  // as the client's call where the client can see and approve it.
+  assert.deepEqual(nativeToolShadow([{ name: "shell" }]), [{ native: "Bash", client: "shell" }])
+  assert.deepEqual(nativeToolShadow([{ name: "bash" }, { name: "shell" }]), [{ native: "Bash", client: "bash" }])
+})
+
 test("the hook blocks the native tool and names the client one", () => {
   const settings = JSON.parse(nativeToolSettings([{ native: "Read", client: "read_file" }]))
   const hook = settings.hooks.PreToolUse[0]

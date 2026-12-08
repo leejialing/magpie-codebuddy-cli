@@ -299,7 +299,7 @@ Magpie 的 Provider Concurrency 和本插件的进程上限是两处设置，可
 | `CODEBUDDY_BRIDGE_TOOL_TIMEOUT_MS` | `1800000` | 每次工具响应后等待有效客户端续接的时限 |
 | `CODEBUDDY_BRIDGE_CATALOG_TTL_MS` | `300000` | 模型目录缓存时长 |
 | `CODEBUDDY_BRIDGE_CWD` | 宿主 `process.cwd()` | 请求未给 `metadata.cwd` 时 CLI 会话的工作目录，必须为已存在的绝对路径 |
-| `CODEBUDDY_BRIDGE_NATIVE_TOOLS` | 接管 | 客户端有同义工具时交给客户端执行；`allow` 全部交给 CLI；`0` 拒绝全部原生工具 |
+| `CODEBUDDY_BRIDGE_NATIVE_TOOLS` | 接管 | 客户端有同义工具时交给客户端执行（`shell` 视为 `Bash` 的同义工具）；`allow` 全部交给 CLI；`0` 拒绝全部原生工具 |
 | `CODEBUDDY_BRIDGE_SKIP_PERMISSIONS` | 关闭 | 设 `1` 添加 `--dangerously-skip-permissions`，仅用于明确可信的环境 |
 | `CODEBUDDY_AUTH_TOKEN` | 未设置 | 无账号回调时的默认 token |
 | `CODEBUDDY_AUTH_TOKEN_FILE` | 未设置 | 同上，读取裸 token 或含 `accessToken` / `auth.accessToken` 的 JSON |

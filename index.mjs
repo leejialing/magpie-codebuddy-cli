@@ -372,6 +372,17 @@ function toolIntent(name) {
   return String(name ?? "").toLowerCase().replace(/[^a-z0-9]/g, "").replace(/(files?|paths?|text|contents)$/, "")
 }
 
+// A client's command tool may be named `shell` rather than `bash`. That name is
+// unambiguous, so it stands in for Bash the way `run_command` does not: the
+// latter could be any command runner, and refusing Bash for it would leave the
+// work with nowhere to go.
+const CLIENT_INTENT_ALIASES = new Map([["shell", "bash"]])
+
+function clientIntent(name) {
+  const intent = toolIntent(name)
+  return CLIENT_INTENT_ALIASES.get(intent) ?? intent
+}
+
 /**
  * The native tools this request's own tools stand in for, native name first.
  *
@@ -383,7 +394,7 @@ export function nativeToolShadow(tools) {
   const byIntent = new Map()
   for (const tool of Array.isArray(tools) ? tools : []) {
     if (typeof tool?.name !== "string" || !tool.name) continue
-    const intent = toolIntent(tool.name)
+    const intent = clientIntent(tool.name)
     if (!byIntent.has(intent)) byIntent.set(intent, tool.name)
   }
   const shadow = []
