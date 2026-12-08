@@ -793,10 +793,18 @@ function anthropicStream(session, turn, body, msgId, signal) {
             // Only after a real thought arrives, emit one whitespace text block
             // to release that hold. Empty text/pings do not release it. Keep
             // nonstream responses and already-started answers unchanged.
+            //
+            // The thought chunk goes out before the lead: clients that keep a
+            // single text part per message attach the later answer to whichever
+            // text part opened first, so a lead sent ahead of this thought would
+            // render the answer above it.
             if (event.text && !open && content.length === 0 && body.stream !== false &&
                 process.env.CODEBUDDY_BRIDGE_THINKING_LEAD !== "0") {
+              emitDelta("thinking", event.text)
               emitDelta("text", STREAM_THINKING_LEAD)
+              closeBlock() // keep the lead out of the answer block
               emittedOutput -= STREAM_THINKING_LEAD.length // not model output
+              continue
             }
             emitDelta("thinking", event.text)
             continue

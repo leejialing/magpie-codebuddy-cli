@@ -171,7 +171,7 @@ test("a text turn streams through the plugin as Anthropic SSE", async (t) => {
   assert.equal(messageDelta.usage.output_tokens, 5)
 })
 
-test("one whitespace lead precedes thinking and survives omitted or merged history", async (t) => {
+test("one whitespace lead follows the first thought chunk and survives omitted or merged history", async (t) => {
   const { dir, launcher, record } = fakeLaunch({ prompts: [1, 2, 3].map((n) => ({
     thinking: ["pon", "dering"], text: [`answer${n}`],
   })) })
@@ -192,12 +192,13 @@ test("one whitespace lead precedes thinking and survives omitted or merged histo
     })
     assert.equal(status, 200)
     const blocks = blocksOf(events)
-    assert.deepEqual(blocks.map((block) => block.type), ["text", "thinking", "text"])
-    assert.equal(blocks[0].text, " ")
-    assert.equal(blocks[1].thinking, "pondering")
-    assert.equal(blocks[2].text, `answer${n}`)
+    assert.deepEqual(blocks.map((block) => block.type), ["thinking", "text", "thinking", "text"])
+    assert.equal(blocks[0].thinking, "pon")
+    assert.equal(blocks[1].text, " ")
+    assert.equal(blocks[2].thinking, "dering")
+    assert.equal(blocks[3].text, `answer${n}`)
     assert.deepEqual(events.filter((event) => event.type === "content_block_delta").map((event) => event.delta.type),
-      ["text_delta", "thinking_delta", "thinking_delta", "signature_delta", "text_delta"])
+      ["thinking_delta", "signature_delta", "text_delta", "thinking_delta", "signature_delta", "text_delta"])
     assert.equal(stopOf(events), "end_turn")
     // Both dropping the hidden block and merging it with the answer must reuse
     // the real CLI session rather than silently replaying the whole history.
@@ -354,7 +355,7 @@ test("a client tool becomes tool_use, and its result is delivered to the model",
   const thinking = { type: "enabled", budget_tokens: 1024 }
   const first = await ask(hooks, { model: "codebuddy-cli/hy3", max_tokens: 200, stream: true, thinking, tools: [tool], messages })
   assert.equal(first.status, 200)
-  assert.equal(blocksOf(first.events)[0].text, " ")
+  assert.equal(blocksOf(first.events).find((block) => block.type === "text").text, " ")
   assert.equal(stopOf(first.events), "tool_use", "a tool call must end the response")
 
   const toolUse = blocksOf(first.events).find((block) => block.type === "tool_use")

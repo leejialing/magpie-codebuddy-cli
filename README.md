@@ -170,7 +170,7 @@ magpie quota codebuddy-cli --json
 
 `disabled` 控制思考内容的转发，不保证关闭模型服务端的推理计算。
 
-默认启用 Magpie 思考缓冲兼容：流式响应首次收到真实思考、此前尚未输出正文时，先发送一个仅含 **一个 ASCII 空格** 的正文块，再持续发送思考。空字符串和 ping 无法触发 Magpie 0.1.3492 的放行逻辑。每个响应最多添加一次，非流式回复不添加，空格不计入模型输出用量。
+默认启用 Magpie 思考缓冲兼容：流式响应首次收到真实思考、此前尚未输出正文时，先发送这段思考，再发送一个仅含 **一个 ASCII 空格** 的正文块以放行缓冲，随后继续发送思考；这样客户端不会把正文挂到先建立的正文块上、把思考排到答复之后。空字符串和 ping 无法触发 Magpie 0.1.3492 的放行逻辑。每个响应最多添加一次，非流式回复不添加，空格不计入模型输出用量。
 
 需要关闭时设置：
 
@@ -291,7 +291,7 @@ Magpie 的 Provider Concurrency 和本插件的进程上限是两处设置，可
 | `CODEBUDDY_BRIDGE_IDLE_MS` | `600000` | 空闲进程回收时限，单位毫秒 |
 | `CODEBUDDY_BRIDGE_QUEUE_MS` | `300000` | 同一对话排队时限，超时返回 503 |
 | `CODEBUDDY_BRIDGE_FIRST_EVENT_MS` | `2500` | 流开始前检查早期错误的等待窗口，不是任务超时 |
-| `CODEBUDDY_BRIDGE_THINKING_LEAD` | 开启 | 首个真实思考前发送空格正文，设 `0` 关闭 |
+| `CODEBUDDY_BRIDGE_THINKING_LEAD` | 开启 | 首个真实思考后发送空格正文以放行缓冲，设 `0` 关闭 |
 | `CODEBUDDY_BRIDGE_START_TIMEOUT_MS` | 正常会话 `90000`；目录探测 `45000` | 进程启动、ACP 握手的超时 |
 | `CODEBUDDY_BRIDGE_TURN_IDLE_MS` | `600000` | 活跃响应中无事件进展的最长时间 |
 | `CODEBUDDY_BRIDGE_TOOL_DEADLINE_MS` | `150000` | MCP 工具未完成时发送占位结果的等待时间 |
