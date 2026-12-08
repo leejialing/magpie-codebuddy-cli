@@ -15,6 +15,7 @@
 
 import { createHash, randomBytes } from "node:crypto"
 import fs from "node:fs"
+import { isAbsolute, resolve } from "node:path"
 
 import {
   AcpCancelledError,
@@ -1031,6 +1032,49 @@ async function handleCountTokens(body) {
   })
 }
 
+// ---- the session's working directory ------------------------------------
+
+/**
+ * The directory the CLI session works in.
+ *
+ * Magpie runs the plugin host under its own cwd — `/` when the app was started
+ * from Finder — so the CLI's native tools would work there instead of in the
+ * client's project. A request names its own directory in `metadata.cwd`, the one
+ * body field Magpie passes through untouched; `CODEBUDDY_BRIDGE_CWD` is the
+ * default. An unusable directory fails the request: falling back to the host's
+ * cwd would quietly read and write in the wrong tree.
+ */
+function resolveCwd(body) {
+  const override = body?.metadata?.cwd
+  const fromRequest = override !== undefined && override !== null && override !== ""
+  const raw = fromRequest ? override : process.env.CODEBUDDY_BRIDGE_CWD
+  if (raw === undefined || raw === null || raw === "") return process.cwd()
+  const status = fromRequest ? 400 : 500
+  const name = fromRequest ? "metadata.cwd" : "CODEBUDDY_BRIDGE_CWD"
+  const failed = (reason) => Object.assign(
+    new Error(`the CLI session directory is unusable: ${reason}`),
+    { statusCode: status },
+  )
+  if (typeof raw !== "string" || !isAbsolute(raw)) throw failed(`${name} must be an absolute path, got ${JSON.stringify(raw)}`)
+  let stat
+  try {
+    stat = fs.statSync(raw)
+  } catch {
+    throw failed(`${name} points at ${raw}, which does not exist`)
+  }
+  if (!stat.isDirectory()) throw failed(`${name} points at ${raw}, which is not a directory`)
+  return resolve(raw)
+}
+
+// What a live process must match to be reused. The cwd belongs here: CodeBuddy
+// takes a directory when the process starts and keeps it for its whole life, so
+// a request for another directory needs its own process, not the one open here.
+function sessionConfiguration({ tools, allowNative, skipPermissions, cwd, settings, system }) {
+  return createHash("sha256").update(JSON.stringify({
+    tools, allowNative, skipPermissions, cwd, cli: launchKey(), settings, system,
+  })).digest("hex")
+}
+
 /**
  * Answer one Anthropic Messages request.
  *
@@ -1070,7 +1114,9 @@ async function handleMessages(body, signal, bridge, authToken) {
   const tools = normalizeTools(normalized)
   const allowNative = process.env.CODEBUDDY_BRIDGE_NATIVE_TOOLS !== "0"
   const skipPermissions = process.env.CODEBUDDY_BRIDGE_SKIP_PERMISSIONS === "1"
-  const cwd = process.cwd()
+  // The directory the CLI works in: the request's override, the env default, or
+  // the host's own cwd. Part of `configuration` below, so it selects a process.
+  const cwd = resolveCwd(body)
   // `allow` leaves native tools entirely to the CLI. The default hands a native
   // tool over to the client's own tool of the same intent, where one exists, so
   // the client sees and approves the call instead of the host running it unseen.
@@ -1078,9 +1124,9 @@ async function handleMessages(body, signal, bridge, authToken) {
   const settings = process.platform === "win32" || process.env.CODEBUDDY_BRIDGE_NATIVE_TOOLS === "allow"
     ? ""
     : nativeToolSettings(nativeToolShadow(tools))
-  const configuration = createHash("sha256").update(JSON.stringify({
-    tools, allowNative, skipPermissions, cwd, cli: launchKey(), settings, system: systemText(normalized),
-  })).digest("hex")
+  const configuration = sessionConfiguration({
+    tools, allowNative, skipPermissions, cwd, settings, system: systemText(normalized),
+  })
   const account = accountKeyOf(authToken)
   const spareKey = [account, modelId, effort || "-", configuration].join("\u0000")
   const convKey = spareKey + "\u0000" + conversationKey(canonical)
@@ -1176,9 +1222,9 @@ async function handleMessages(body, signal, bridge, authToken) {
     attach(session)
     session.toolBridge = toolBridge
     // Client tools run on the client through DeferExecuteTool. Native tools run
-    // in the plugin host's working directory, which need not be the client's
-    // project; one the client has a tool for is refused by the hook in `settings`
-    // above, so the work goes to the client instead. =0 disables them all.
+    // in this session's cwd; one the client has a tool for is refused by the hook
+    // in `settings` above, so the work goes to the client instead. =0 disables
+    // them all.
     session.setPermissionDecider((request) => decidePermission(request, { allowNative }))
     const stop = session.stop.bind(session)
     session.stop = async () => {
@@ -1591,6 +1637,8 @@ export const _internal = {
   modelsFromSession,
   resolveModel,
   handleMessages,
+  resolveCwd,
+  sessionConfiguration,
   anthropicStream,
   toolResultsOf,
   toolResultValue,

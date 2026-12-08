@@ -233,7 +233,9 @@ curl -N http://127.0.0.1:3425/v1/messages \
 | 客户端声明的 MCP 工具 | 客户端 | 通过工具轮调用并回传结果 |
 | CodeBuddy 原生 Bash、Read、Edit、Write 等 | **运行 Magpie 的宿主机** | 客户端声明了同义工具时交给客户端工具，否则由 CLI 执行 |
 
-原生工具的工作目录是插件宿主的 `process.cwd()`，**不保证是客户端项目目录**。远端客户端尤其要区分这两个位置。
+原生工具的工作目录就是 CLI 会话的工作目录，按以下顺序确定：请求的 `metadata.cwd`、环境变量 `CODEBUDDY_BRIDGE_CWD`、插件宿主的 `process.cwd()`。因此远端客户端可以让 CLI 落在自己的项目目录里：在 `metadata` 中带上绝对路径即可（Magpie 会把 `metadata` 原样透传给插件）。路径必须是已存在的绝对目录，否则请求直接失败（`metadata.cwd` 返回 400，环境变量配置错误返回 500），不会退回宿主目录去读写另一棵树。工作目录属于会话身份，换目录会新起进程。
+
+客户端不传 `metadata.cwd` 时，原生工具仍在宿主目录里执行，**不保证是客户端项目目录**。
 
 客户端声明了同义工具时（`read_file` 对应 `Read`、`write_file` 对应 `Write`、`edit_file` 对应 `Edit`、`bash` 对应 `Bash`，以及 `glob`、`grep`、`web_fetch`、`web_search`），插件用 `--settings` 注入一条 `PreToolUse` 钩子拒绝对应的原生工具，拒绝理由指回 `mcp__client-tools__<客户端工具名>`。模型因此改用客户端工具，调用与批准都发生在客户端；钩子拒绝只对模型报错，不会中断本轮。只按同义名称匹配，客户端工具名对不上时原生工具照旧，不会把工作堵死。
 
@@ -295,6 +297,7 @@ Magpie 的 Provider Concurrency 和本插件的进程上限是两处设置，可
 | `CODEBUDDY_BRIDGE_TOOL_DEADLINE_MS` | `150000` | MCP 工具未完成时发送占位结果的等待时间 |
 | `CODEBUDDY_BRIDGE_TOOL_TIMEOUT_MS` | `1800000` | 每次工具响应后等待有效客户端续接的时限 |
 | `CODEBUDDY_BRIDGE_CATALOG_TTL_MS` | `300000` | 模型目录缓存时长 |
+| `CODEBUDDY_BRIDGE_CWD` | 宿主 `process.cwd()` | 请求未给 `metadata.cwd` 时 CLI 会话的工作目录，必须为已存在的绝对路径 |
 | `CODEBUDDY_BRIDGE_NATIVE_TOOLS` | 接管 | 客户端有同义工具时交给客户端执行；`allow` 全部交给 CLI；`0` 拒绝全部原生工具 |
 | `CODEBUDDY_BRIDGE_SKIP_PERMISSIONS` | 关闭 | 设 `1` 添加 `--dangerously-skip-permissions`，仅用于明确可信的环境 |
 | `CODEBUDDY_AUTH_TOKEN` | 未设置 | 无账号回调时的默认 token |
