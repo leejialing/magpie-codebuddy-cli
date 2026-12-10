@@ -87,11 +87,13 @@ test("adaptive high reaches the CLI without reusing a low-effort spare", async (
   const argvRecord = join(recordsDir, "argv.jsonl")
   const { dir, launcher } = fakeLaunch({ argvRecord, prompts: [{ text: ["answer"] }] })
   process.env.CODEBUDDY_PATH = launcher
+  process.env.CODEBUDDY_BRIDGE_PREWARM = "1"
   const { CodeBuddyCliPlugin } = await import(`../index.mjs?effort=${Date.now()}`)
   const hooks = await CodeBuddyCliPlugin()
   t.after(async () => {
     await hooks.dispose?.()
     delete process.env.CODEBUDDY_PATH
+    delete process.env.CODEBUDDY_BRIDGE_PREWARM
     rmSync(dir, { recursive: true, force: true })
     rmSync(recordsDir, { recursive: true, force: true })
   })
@@ -113,9 +115,15 @@ test("adaptive high reaches the CLI without reusing a low-effort spare", async (
 test("new model or tool schema cannot inherit the previous session or spare", async (t) => {
   const { dir, launcher, record } = fakeLaunch({ prompts: [{ text: ["ok"] }] })
   process.env.CODEBUDDY_PATH = launcher
+  process.env.CODEBUDDY_BRIDGE_PREWARM = "1"
   const { CodeBuddyCliPlugin } = await import(`../index.mjs?tools=${Date.now()}`)
   const hooks = await CodeBuddyCliPlugin()
-  t.after(async () => { await hooks.dispose(); delete process.env.CODEBUDDY_PATH; rmSync(dir, { recursive: true, force: true }) })
+  t.after(async () => {
+    await hooks.dispose()
+    delete process.env.CODEBUDDY_PATH
+    delete process.env.CODEBUDDY_BRIDGE_PREWARM
+    rmSync(dir, { recursive: true, force: true })
+  })
   const cases = [["hy3", "city"], ["deepseek-v4.1-flash", "city"], ["deepseek-v4.1-flash", "zip"]]
   const sessions = []
   for (const [model, property] of cases) {
@@ -171,7 +179,7 @@ test("a text turn streams through the plugin as Anthropic SSE", async (t) => {
   assert.equal(messageDelta.usage.output_tokens, 5)
 })
 
-test("one whitespace lead precedes thinking and survives omitted or merged history", async (t) => {
+test("one whitespace lead follows the first thought chunk and survives omitted or merged history", async (t) => {
   const { dir, launcher, record } = fakeLaunch({ prompts: [1, 2, 3].map((n) => ({
     thinking: ["pon", "dering"], text: [`answer${n}`],
   })) })
@@ -192,12 +200,13 @@ test("one whitespace lead precedes thinking and survives omitted or merged histo
     })
     assert.equal(status, 200)
     const blocks = blocksOf(events)
-    assert.deepEqual(blocks.map((block) => block.type), ["text", "thinking", "text"])
-    assert.equal(blocks[0].text, " ")
-    assert.equal(blocks[1].thinking, "pondering")
-    assert.equal(blocks[2].text, `answer${n}`)
+    assert.deepEqual(blocks.map((block) => block.type), ["thinking", "text", "thinking", "text"])
+    assert.equal(blocks[0].thinking, "pon")
+    assert.equal(blocks[1].text, " ")
+    assert.equal(blocks[2].thinking, "dering")
+    assert.equal(blocks[3].text, `answer${n}`)
     assert.deepEqual(events.filter((event) => event.type === "content_block_delta").map((event) => event.delta.type),
-      ["text_delta", "thinking_delta", "thinking_delta", "signature_delta", "text_delta"])
+      ["thinking_delta", "signature_delta", "text_delta", "thinking_delta", "signature_delta", "text_delta"])
     assert.equal(stopOf(events), "end_turn")
     // Both dropping the hidden block and merging it with the answer must reuse
     // the real CLI session rather than silently replaying the whole history.
@@ -239,9 +248,12 @@ test("whitespace lead is optional and never added to a nonstream reply", async (
   assert.equal(json.content[1].text, "answer")
 })
 
-test("without a thinking request the thought text is sent as the answer", async (t) => {
-  // A gateway drops thinking blocks when the client did not ask for thinking, so
-  // sending them would leave the client with nothing while the model works.
+test("the thought text never becomes answer text", async (t) => {
+  // Whether a client sees the thought stream is Magpie's call: it holds reasoning
+  // back from clients that did not ask and shows it to those that did. The bridge
+  // cannot tell the two apart (Magpie strips thinking and effort from an
+  // OpenAI-shaped request), so the stream always goes to the thinking channel and
+  // never into the answer.
   const { dir, launcher } = fakeLaunch({ prompts: [{ thinking: ["pondering"], text: ["answer"] }] })
   cleanups.push(() => rmSync(dir, { recursive: true, force: true }))
   process.env.CODEBUDDY_PATH = launcher
@@ -260,11 +272,40 @@ test("without a thinking request the thought text is sent as the answer", async 
     stream: true,
     messages: [{ role: "user", content: "hi" }],
   })
-  const blocks = blocksOf(events)
-  assert.ok(!blocks.some((block) => block.type === "thinking"), "no thinking block without a request for one")
-  const text = blocks.filter((block) => block.type === "text").map((block) => block.text).join("")
-  assert.match(text, /pondering/)
+  const text = blocksOf(events).filter((block) => block.type === "text").map((block) => block.text).join("")
+  assert.doesNotMatch(text, /pondering/, "thought text never becomes answer text")
   assert.match(text, /answer/)
+})
+
+test("an OpenAI reasoning effort is a request for thinking", async (t) => {
+  // Magpie forwards the picker reasoning_effort for OpenAI-shaped requests and
+  // sends no Anthropic thinking block. The thought stream must reach the thinking
+  // channel there too, not be dropped as unrequested.
+  const { dir, launcher } = fakeLaunch({ prompts: [{ thinking: ["pondering"], text: ["answer"] }] })
+  cleanups.push(() => rmSync(dir, { recursive: true, force: true }))
+  process.env.CODEBUDDY_PATH = launcher
+  t.after(() => {
+    delete process.env.CODEBUDDY_PATH
+    cleanupAll()
+  })
+
+  const { CodeBuddyCliPlugin } = await import("../index.mjs")
+  const hooks = await CodeBuddyCliPlugin()
+  t.after(() => hooks.dispose?.())
+
+  const { events } = await ask(hooks, {
+    model: "codebuddy-cli/hy3",
+    max_tokens: 100,
+    stream: true,
+    reasoning_effort: "high",
+    messages: [{ role: "user", content: "hi" }],
+  })
+  // The whitespace lead that releases Magpie's reasoning hold is a text block of
+  // its own; it carries no model output.
+  const blocks = blocksOf(events).filter((block) => block.type !== "text" || (block.text ?? "").trim() !== "")
+  assert.deepEqual(blocks.map((block) => block.type), ["thinking", "text"])
+  assert.equal(blocks[0].thinking, "pondering")
+  assert.equal(blocks[1].text, "answer")
 })
 
 test("thinking can be turned off for a request", async (t) => {
@@ -322,7 +363,7 @@ test("a client tool becomes tool_use, and its result is delivered to the model",
   const thinking = { type: "enabled", budget_tokens: 1024 }
   const first = await ask(hooks, { model: "codebuddy-cli/hy3", max_tokens: 200, stream: true, thinking, tools: [tool], messages })
   assert.equal(first.status, 200)
-  assert.equal(blocksOf(first.events)[0].text, " ")
+  assert.equal(blocksOf(first.events).find((block) => block.type === "text").text, " ")
   assert.equal(stopOf(first.events), "tool_use", "a tool call must end the response")
 
   const toolUse = blocksOf(first.events).find((block) => block.type === "tool_use")

@@ -170,7 +170,7 @@ magpie quota codebuddy-cli --json
 
 `disabled` 控制思考内容的转发，不保证关闭模型服务端的推理计算。
 
-默认启用 Magpie 思考缓冲兼容：流式响应首次收到真实思考、此前尚未输出正文时，先发送一个仅含 **一个 ASCII 空格** 的正文块，再持续发送思考。空字符串和 ping 无法触发 Magpie 0.1.3492 的放行逻辑。每个响应最多添加一次，非流式回复不添加，空格不计入模型输出用量。
+默认启用 Magpie 思考缓冲兼容：流式响应首次收到真实思考、此前尚未输出正文时，先发送这段思考，再发送一个仅含 **一个 ASCII 空格** 的正文块以放行缓冲，随后继续发送思考；这样客户端不会把正文挂到先建立的正文块上、把思考排到答复之后。空字符串和 ping 无法触发 Magpie 0.1.3492 的放行逻辑。每个响应最多添加一次，非流式回复不添加，空格不计入模型输出用量。
 
 需要关闭时设置：
 
@@ -231,11 +231,15 @@ curl -N http://127.0.0.1:3425/v1/messages \
 | 工具 | 执行位置 | 默认行为 |
 |---|---|---|
 | 客户端声明的 MCP 工具 | 客户端 | 通过工具轮调用并回传结果 |
-| CodeBuddy 原生 Bash、Read、Edit、Write 等 | **运行 Magpie 的宿主机** | 允许，由 CLI 执行 |
+| CodeBuddy 原生 Bash、Read、Edit、Write 等 | **运行 Magpie 的宿主机** | 客户端声明了同义工具时交给客户端工具，否则由 CLI 执行 |
 
-原生工具的工作目录是插件宿主的 `process.cwd()`，**不保证是客户端项目目录**。远端客户端尤其要区分这两个位置。
+原生工具的工作目录就是 CLI 会话的工作目录，按以下顺序确定：请求的 `metadata.cwd`、请求头 `x-magpie-work-dir`、环境变量 `CODEBUDDY_BRIDGE_CWD`、插件宿主的 `process.cwd()`。`metadata.cwd` 仅对 Anthropic 形状的请求体生效；OpenAI chat 入口的请求体没有 `metadata`，以 `x-magpie-work-dir` 为准（Magpie 在转发给插件的每个请求上都带这个头，值为 percent-encoded 的绝对路径）。两者语义不同：`metadata.cwd` 是调用方显式覆盖，`x-magpie-work-dir` 是 agent 在正文里声明的目录；同时存在且不一致时 `metadata.cwd` 赢。路径必须是已存在的绝对目录，否则请求直接失败（两个请求字段来源均返回 400，环境变量配置错误返回 500），不会退回宿主目录去读写另一棵树。工作目录属于会话身份，换目录会新起进程。
 
-希望操作只通过客户端工具时，设置 `CODEBUDDY_BRIDGE_NATIVE_TOOLS=0`，不要同时开启 `CODEBUDDY_BRIDGE_SKIP_PERMISSIONS`。CLI 可能将原生工具拒绝视为本轮取消，不能保证它一定改用客户端工具。
+客户端两个渠道都不传时，原生工具仍在宿主目录（或 `CODEBUDDY_BRIDGE_CWD` 指定的目录）里执行，**不保证是客户端项目目录**。
+
+客户端声明了同义工具时（`read_file` 对应 `Read`、`write_file` 对应 `Write`、`edit_file` 对应 `Edit`、`bash` 对应 `Bash`，以及 `glob`、`grep`、`web_fetch`、`web_search`），插件用 `--settings` 注入一条 `PreToolUse` 钩子拒绝对应的原生工具，拒绝理由指回 `mcp__client-tools__<客户端工具名>`。模型因此改用客户端工具，调用与批准都发生在客户端；钩子拒绝只对模型报错，不会中断本轮。只按同义名称匹配，客户端工具名对不上时原生工具照旧，不会把工作堵死。
+
+设 `CODEBUDDY_BRIDGE_NATIVE_TOOLS=allow` 关闭这一接管，原生工具一律由 CLI 执行。设 `CODEBUDDY_BRIDGE_NATIVE_TOOLS=0` 则拒绝全部原生工具（此时 CLI 可能把拒绝视为本轮取消），不要同时开启 `CODEBUDDY_BRIDGE_SKIP_PERMISSIONS`。Windows 没有 `printf`，钩子不注入，原生工具行为等同于 `allow`。
 
 插件只为会话显式提供自己的 MCP 服务，未强制 `--strict-mcp-config`。CLI 如何加载自身配置和其他 MCP 服务由 CLI 决定，本插件不提供完整配置隔离承诺。
 
@@ -285,15 +289,17 @@ Magpie 的 Provider Concurrency 和本插件的进程上限是两处设置，可
 | `CODEBUDDY_PATH` / `CODEBUDDY_BIN` | PATH 查找 | 指定 CLI 入口。`CODEBUDDY_PATH` 优先；显式路径不可用时直接报错，不另找其他 CLI |
 | `CODEBUDDY_BRIDGE_MAX_PROCS` | `8` | 每个插件实例的 CLI 进程总上限 |
 | `CODEBUDDY_BRIDGE_IDLE_MS` | `600000` | 空闲进程回收时限，单位毫秒 |
+| `CODEBUDDY_BRIDGE_PREWARM` | 关闭 | 设 `1` 预启动一个空闲 ACP，缩短下一轮启动延迟；代价是多常驻一个 CLI 进程 |
 | `CODEBUDDY_BRIDGE_QUEUE_MS` | `300000` | 同一对话排队时限，超时返回 503 |
 | `CODEBUDDY_BRIDGE_FIRST_EVENT_MS` | `2500` | 流开始前检查早期错误的等待窗口，不是任务超时 |
-| `CODEBUDDY_BRIDGE_THINKING_LEAD` | 开启 | 首个真实思考前发送空格正文，设 `0` 关闭 |
+| `CODEBUDDY_BRIDGE_THINKING_LEAD` | 开启 | 首个真实思考后发送空格正文以放行缓冲，设 `0` 关闭 |
 | `CODEBUDDY_BRIDGE_START_TIMEOUT_MS` | 正常会话 `90000`；目录探测 `45000` | 进程启动、ACP 握手的超时 |
 | `CODEBUDDY_BRIDGE_TURN_IDLE_MS` | `600000` | 活跃响应中无事件进展的最长时间 |
 | `CODEBUDDY_BRIDGE_TOOL_DEADLINE_MS` | `150000` | MCP 工具未完成时发送占位结果的等待时间 |
 | `CODEBUDDY_BRIDGE_TOOL_TIMEOUT_MS` | `1800000` | 每次工具响应后等待有效客户端续接的时限 |
 | `CODEBUDDY_BRIDGE_CATALOG_TTL_MS` | `300000` | 模型目录缓存时长 |
-| `CODEBUDDY_BRIDGE_NATIVE_TOOLS` | 开启 | 设 `0` 拒绝 CodeBuddy 原生工具 |
+| `CODEBUDDY_BRIDGE_CWD` | 宿主 `process.cwd()` | 请求未给 `metadata.cwd` 时 CLI 会话的工作目录，必须为已存在的绝对路径 |
+| `CODEBUDDY_BRIDGE_NATIVE_TOOLS` | 接管 | 客户端有同义工具时交给客户端执行（`shell` 视为 `Bash` 的同义工具）；`allow` 全部交给 CLI；`0` 拒绝全部原生工具 |
 | `CODEBUDDY_BRIDGE_SKIP_PERMISSIONS` | 关闭 | 设 `1` 添加 `--dangerously-skip-permissions`，仅用于明确可信的环境 |
 | `CODEBUDDY_AUTH_TOKEN` | 未设置 | 无账号回调时的默认 token |
 | `CODEBUDDY_AUTH_TOKEN_FILE` | 未设置 | 同上，读取裸 token 或含 `accessToken` / `auth.accessToken` 的 JSON |
@@ -328,6 +334,7 @@ export CODEBUDDY_BRIDGE_MAX_PROCS=4
 | 图片或文档失败 | 图片需内联且模型支持；PDF、音视频不能按原生媒体转发，文字文档支持范围见上表 |
 | 余额查询报错 | 检查该账号授权与账号服务连接。不会自动改用其他账号或显示假零余额 |
 | 固定版本更新后仍是旧版 | 检查安装源是否仍固定旧标签；在插件页确认版本，按新的发布标签重新安装 |
+| 重载插件后残留多个 `magpie-bun` / `codebuddy --acp` 进程 | 宿主被强制终止时 CLI 子进程会失去父进程。插件启动时会回收 `PPID=1` 的残留；systemd 用户会话会先收养这些子进程，因此这类残留也一并回收。正常退出时同步清理；仍有残留可手动结束父进程已消失的 `codebuddy --acp` |
 
 问题反馈请使用 [GitHub Issues](https://github.com/liubaicai/magpie-codebuddy-cli/issues)，提供插件、Magpie、CLI、Node 和操作系统版本，以及脱敏后的错误、复现步骤。不要提交 token、Magpie 调用密钥或完整账号凭据文件。
 

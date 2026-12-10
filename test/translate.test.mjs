@@ -3,6 +3,7 @@
 
 import { test } from "node:test"
 import assert from "node:assert/strict"
+import { spawnSync } from "node:child_process"
 
 import {
   UnsupportedContent,
@@ -26,7 +27,7 @@ import {
   usageBlock,
   validateBody,
 } from "../translate.mjs"
-import { decidePermission, requestedEffort } from "../index.mjs"
+import { decidePermission, nativeToolShadow, nativeToolSettings, requestedEffort } from "../index.mjs"
 import { mcpInputSchema, mcpToolName, toolResult } from "../mcp-bridge.mjs"
 
 // ---- system prompt and history layout ------------------------------------
@@ -521,4 +522,44 @@ test("a permanent grant is never chosen when a one-shot grant exists", () => {
 
 test("a request with no usable option yields nothing to select", () => {
   assert.equal(decidePermission({ options: [], toolCall: {} }), null)
+})
+
+// ---- native tool shadowing -----------------------------------------------
+
+test("a client tool of the same intent takes the native tool over", () => {
+  assert.deepEqual(nativeToolShadow([{ name: "read_file" }, { name: "edit_file" }]), [
+    { native: "Read", client: "read_file" },
+    { native: "Edit", client: "edit_file" },
+  ])
+})
+
+test("native tools stay when the client declares nothing of that intent", () => {
+  // `run_command` is not Bash: refusing Bash would leave the work with nowhere
+  // to go, so the client's tool is a second option rather than a replacement.
+  assert.deepEqual(nativeToolShadow([{ name: "run_command" }, { name: "fetch_url" }]), [])
+  assert.deepEqual(nativeToolShadow([]), [])
+})
+
+test("a client's shell tool takes the place of Bash", () => {
+  // `shell` is a command runner under another name, so a shell command must run
+  // as the client's call where the client can see and approve it.
+  assert.deepEqual(nativeToolShadow([{ name: "shell" }]), [{ native: "Bash", client: "shell" }])
+  assert.deepEqual(nativeToolShadow([{ name: "bash" }, { name: "shell" }]), [{ native: "Bash", client: "bash" }])
+})
+
+test("the hook blocks the native tool and names the client one", () => {
+  const settings = JSON.parse(nativeToolSettings([{ native: "Read", client: "read_file" }]))
+  const hook = settings.hooks.PreToolUse[0]
+  assert.equal(hook.matcher, "Read")
+  const run = spawnSync("/bin/sh", ["-c", hook.hooks[0].command], { encoding: "utf8" })
+  assert.equal(run.status, 0)
+  const out = JSON.parse(run.stdout).hookSpecificOutput
+  assert.equal(out.hookEventName, "PreToolUse")
+  assert.equal(out.permissionDecision, "deny")
+  assert.match(out.permissionDecisionReason, /mcp__client-tools__read_file/)
+})
+
+test("no shadowed tool means no settings at all", () => {
+  assert.equal(nativeToolSettings([]), "")
+  assert.equal(nativeToolSettings(undefined), "")
 })

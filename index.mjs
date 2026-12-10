@@ -15,6 +15,7 @@
 
 import { createHash, randomBytes } from "node:crypto"
 import fs from "node:fs"
+import { isAbsolute, resolve } from "node:path"
 
 import {
   AcpCancelledError,
@@ -27,7 +28,8 @@ import {
   findCodebuddy,
 } from "./platform.mjs"
 import { CodeBuddySignIn, POLL_INTERVAL_S, SignInError, tokenIdentity, validToken } from "./accounts.mjs"
-import { SessionPool } from "./session-pool.mjs"
+import { reapOrphanedAcpChildren } from "./reaper.mjs"
+import { SessionPool, prewarmEnabled } from "./session-pool.mjs"
 import { creditUsage } from "./credits.mjs"
 import {
   UnsupportedContent,
@@ -357,6 +359,80 @@ export function decidePermission({ options, toolCall }, { allowNative = false } 
   // Native tools follow the policy captured in this process's reuse signature.
   if (allowNative) return allowOnce?.optionId ?? null
   return reject?.optionId ?? null
+}
+
+// ---- native tool shadowing ----------------------------------------------
+
+// Native tools a client can take over by declaring a tool of its own with the
+// same intent. Only the ones whose work a client tool can do.
+const SHADOWABLE_NATIVE_TOOLS = ["Read", "Write", "Edit", "MultiEdit", "Bash", "Glob", "Grep", "WebFetch", "WebSearch"]
+
+// `read_file` and `Read` are one intent under two naming conventions.
+function toolIntent(name) {
+  return String(name ?? "").toLowerCase().replace(/[^a-z0-9]/g, "").replace(/(files?|paths?|text|contents)$/, "")
+}
+
+// A client's command tool may be named `shell` rather than `bash`. That name is
+// unambiguous, so it stands in for Bash the way `run_command` does not: the
+// latter could be any command runner, and refusing Bash for it would leave the
+// work with nowhere to go.
+const CLIENT_INTENT_ALIASES = new Map([["shell", "bash"]])
+
+function clientIntent(name) {
+  const intent = toolIntent(name)
+  return CLIENT_INTENT_ALIASES.get(intent) ?? intent
+}
+
+/**
+ * The native tools this request's own tools stand in for, native name first.
+ *
+ * Only an exact intent match counts. A client tool that merely reads like one of
+ * these (`run_command` for Bash) leaves the native tool alone: refusing a native
+ * tool with no client replacement would block the work instead of handing it on.
+ */
+export function nativeToolShadow(tools) {
+  const byIntent = new Map()
+  for (const tool of Array.isArray(tools) ? tools : []) {
+    if (typeof tool?.name !== "string" || !tool.name) continue
+    const intent = clientIntent(tool.name)
+    if (!byIntent.has(intent)) byIntent.set(intent, tool.name)
+  }
+  const shadow = []
+  for (const native of SHADOWABLE_NATIVE_TOOLS) {
+    const client = byIntent.get(toolIntent(native))
+    if (client) shadow.push({ native, client })
+  }
+  return shadow
+}
+
+/**
+ * A `--settings` value that makes CodeBuddy refuse the shadowed native tools and
+ * name the client tool to use instead.
+ *
+ * The refusal has to come from a PreToolUse hook, not from this bridge's answer
+ * to a permission request: the CLI treats a refused permission request as the
+ * end of the prompt, while a blocked hook call reaches the model as a tool error
+ * it can recover from. Either way the work then goes through the client's own
+ * tool, which is the call the client sees and approves.
+ */
+export function nativeToolSettings(shadow) {
+  if (!Array.isArray(shadow) || !shadow.length) return ""
+  const hooks = shadow.map(({ native, client }) => ({
+    matcher: native,
+    hooks: [{
+      type: "command",
+      command: `printf '%s' '${JSON.stringify({
+        hookSpecificOutput: {
+          hookEventName: "PreToolUse",
+          permissionDecision: "deny",
+          permissionDecisionReason:
+            `${native} is not available in this session: the client provides its own tools. `
+            + `Use ${BRIDGE_MCP_PREFIX}${client} instead.`,
+        },
+      })}'`,
+    }],
+  }))
+  return JSON.stringify({ hooks: { PreToolUse: hooks } })
 }
 
 // The token a request runs under is the account. A hash keeps it out of logs and
@@ -717,27 +793,32 @@ function anthropicStream(session, turn, body, msgId, signal) {
           if (event.type === "thinking") {
             // CodeBuddy's thought stream, which is what makes the wait visible.
             //
-            // A gateway in front of this plugin drops thinking blocks unless the
-            // *client's own* request asked for thinking (`thinking.type` present
-            // and not "disabled"). When the client did not ask, sending thinking
-            // would be discarded and the user would see nothing while the model
-            // works — the silence this bridge is meant to remove. In that case the
-            // thought text goes out as the answer instead.
-            const thinkingType = body.thinking?.type
-            if (thinkingType === "disabled") continue
-            const askedForThinking = thinkingType === "enabled" || thinkingType === "adaptive"
-            if (askedForThinking) {
-              // Magpie holds untrusted reasoning until ordinary content begins.
-              // Only after a real thought arrives, emit one whitespace text block
-              // to release that hold. Empty text/pings do not release it. Keep
-              // nonstream responses and already-started answers unchanged.
-              if (event.text && !open && content.length === 0 && body.stream !== false &&
-                  process.env.CODEBUDDY_BRIDGE_THINKING_LEAD !== "0") {
-                emitDelta("text", STREAM_THINKING_LEAD)
-                emittedOutput -= STREAM_THINKING_LEAD.length // not model output
-              }
+            // Whether a client sees it is Magpie's decision, not this bridge's:
+            // Magpie holds reasoning back from clients that did not ask and shows
+            // it to the ones that did. The bridge cannot make that call — Magpie
+            // strips `thinking` and the reasoning effort from an OpenAI-shaped
+            // request before it arrives here — so the thought text always goes to
+            // the thinking channel. It must never go out as the answer: that mixes
+            // reasoning into the reply, which is what this bridge used to do.
+            if (body.thinking?.type === "disabled") continue
+            // Magpie holds untrusted reasoning until ordinary content begins.
+            // Only after a real thought arrives, emit one whitespace text block
+            // to release that hold. Empty text/pings do not release it. Keep
+            // nonstream responses and already-started answers unchanged.
+            //
+            // The thought chunk goes out before the lead: clients that keep a
+            // single text part per message attach the later answer to whichever
+            // text part opened first, so a lead sent ahead of this thought would
+            // render the answer above it.
+            if (event.text && !open && content.length === 0 && body.stream !== false &&
+                process.env.CODEBUDDY_BRIDGE_THINKING_LEAD !== "0") {
               emitDelta("thinking", event.text)
-            } else continue // do not replay the thought stream as the answer
+              emitDelta("text", STREAM_THINKING_LEAD)
+              closeBlock() // keep the lead out of the answer block
+              emittedOutput -= STREAM_THINKING_LEAD.length // not model output
+              continue
+            }
+            emitDelta("thinking", event.text)
             continue
           }
           if (event.type === "usage") continue
@@ -971,6 +1052,75 @@ async function handleCountTokens(body) {
   })
 }
 
+// ---- the session's working directory ------------------------------------
+
+// Magpie adds this header to every request it forwards to a provider, and it
+// survives the OpenAI → Anthropic body conversion, where `metadata` does not.
+const WORK_DIR_HEADER = "x-magpie-work-dir"
+
+// One header of a request, from a `Headers` instance or a plain field map. The
+// loader sees both: a `Request` carries `Headers`, a plain `init` an object.
+function headerValue(headers, name) {
+  if (!headers) return undefined
+  if (typeof headers.get === "function") return headers.get(name) ?? undefined
+  for (const [key, value] of Object.entries(headers)) {
+    if (key.toLowerCase() === name) return Array.isArray(value) ? value.join(", ") : String(value)
+  }
+  return undefined
+}
+
+/**
+ * The directory the CLI session works in.
+ *
+ * Magpie runs the plugin host under its own cwd — `/` when the app was started
+ * from Finder — so the CLI's native tools would work there instead of in the
+ * client's project. Two channels name one: `metadata.cwd`, which survives only
+ * the Anthropic entry, and `x-magpie-work-dir`, a header Magpie puts on every
+ * request it forwards, OpenAI chat included. `CODEBUDDY_BRIDGE_CWD` is the
+ * default. An unusable directory fails the request: falling back to the host's
+ * cwd would quietly read and write in the wrong tree.
+ */
+function resolveCwd(body, headers) {
+  const override = body?.metadata?.cwd
+  const fromBody = override !== undefined && override !== null && override !== ""
+  const header = fromBody ? undefined : headerValue(headers, WORK_DIR_HEADER)
+  const fromHeader = header !== undefined && header !== ""
+  const status = fromBody || fromHeader ? 400 : 500
+  const name = fromBody ? "metadata.cwd" : fromHeader ? WORK_DIR_HEADER : "CODEBUDDY_BRIDGE_CWD"
+  const failed = (reason) => Object.assign(
+    new Error(`the CLI session directory is unusable: ${reason}`),
+    { statusCode: status },
+  )
+  const raw = fromBody ? override : fromHeader ? header : process.env.CODEBUDDY_BRIDGE_CWD
+  if (raw === undefined || raw === null || raw === "") return process.cwd()
+  let path = raw
+  if (fromHeader) {
+    try {
+      path = decodeURIComponent(raw)
+    } catch {
+      throw failed(`${name} is not a percent-encoded path, got ${JSON.stringify(raw)}`)
+    }
+  }
+  if (typeof path !== "string" || !isAbsolute(path)) throw failed(`${name} must be an absolute path, got ${JSON.stringify(path)}`)
+  let stat
+  try {
+    stat = fs.statSync(path)
+  } catch {
+    throw failed(`${name} points at ${path}, which does not exist`)
+  }
+  if (!stat.isDirectory()) throw failed(`${name} points at ${path}, which is not a directory`)
+  return resolve(path)
+}
+
+// What a live process must match to be reused. The cwd belongs here: CodeBuddy
+// takes a directory when the process starts and keeps it for its whole life, so
+// a request for another directory needs its own process, not the one open here.
+function sessionConfiguration({ tools, allowNative, skipPermissions, cwd, settings, system }) {
+  return createHash("sha256").update(JSON.stringify({
+    tools, allowNative, skipPermissions, cwd, cli: launchKey(), settings, system,
+  })).digest("hex")
+}
+
 /**
  * Answer one Anthropic Messages request.
  *
@@ -978,7 +1128,7 @@ async function handleCountTokens(body) {
  * turn whose tools just ran (resolve them, keep streaming), and a request whose
  * history no longer matches the live session (start a fresh one).
  */
-async function handleMessages(body, signal, bridge, authToken) {
+async function handleMessages(body, signal, bridge, authToken, headers) {
   validateBody(body)
   const canonical = canonicalBody(body)
 
@@ -1010,10 +1160,19 @@ async function handleMessages(body, signal, bridge, authToken) {
   const tools = normalizeTools(normalized)
   const allowNative = process.env.CODEBUDDY_BRIDGE_NATIVE_TOOLS !== "0"
   const skipPermissions = process.env.CODEBUDDY_BRIDGE_SKIP_PERMISSIONS === "1"
-  const cwd = process.cwd()
-  const configuration = createHash("sha256").update(JSON.stringify({
-    tools, allowNative, skipPermissions, cwd, cli: launchKey(), system: systemText(normalized),
-  })).digest("hex")
+  // The directory the CLI works in: the request's override, the env default, or
+  // the host's own cwd. Part of `configuration` below, so it selects a process.
+  const cwd = resolveCwd(body, headers)
+  // `allow` leaves native tools entirely to the CLI. The default hands a native
+  // tool over to the client's own tool of the same intent, where one exists, so
+  // the client sees and approves the call instead of the host running it unseen.
+  // Windows has no `printf`, and this hook is a shell command.
+  const settings = process.platform === "win32" || process.env.CODEBUDDY_BRIDGE_NATIVE_TOOLS === "allow"
+    ? ""
+    : nativeToolSettings(nativeToolShadow(tools))
+  const configuration = sessionConfiguration({
+    tools, allowNative, skipPermissions, cwd, settings, system: systemText(normalized),
+  })
   const account = accountKeyOf(authToken)
   const spareKey = [account, modelId, effort || "-", configuration].join("\u0000")
   const convKey = spareKey + "\u0000" + conversationKey(canonical)
@@ -1094,6 +1253,7 @@ async function handleMessages(body, signal, bridge, authToken) {
           // the client's tool is ever reached.
           permissionMode: "default",
           skipPermissions,
+          settings,
         }),
         cwd,
         env: childEnv(authToken),
@@ -1108,8 +1268,9 @@ async function handleMessages(body, signal, bridge, authToken) {
     attach(session)
     session.toolBridge = toolBridge
     // Client tools run on the client through DeferExecuteTool. Native tools run
-    // in the plugin host's working directory, which need not be the client's
-    // project. Native tools are enabled by default; =0 disables them.
+    // in this session's cwd; one the client has a tool for is refused by the hook
+    // in `settings` above, so the work goes to the client instead. =0 disables
+    // them all.
     session.setPermissionDecider((request) => decidePermission(request, { allowNative }))
     const stop = session.stop.bind(session)
     session.stop = async () => {
@@ -1178,7 +1339,7 @@ async function handleMessages(body, signal, bridge, authToken) {
     await bridge.retireTurn(session.turn).catch(() => {})
     throw error
   }
-  void bridge.pool.prewarm(factory, spareKey)
+  if (prewarmEnabled()) void bridge.pool.prewarm(factory, spareKey)
 
   // A turn that fails before producing anything (a refused account, say) must
   // answer with a real HTTP status, which a stream that has already started
@@ -1294,6 +1455,9 @@ async function collectJson(stream) {
 // ---- the plugin ----------------------------------------------------------
 
 export const CodeBuddyCliPlugin = async () => {
+  // A host that was killed leaves its CLI children behind; clear them before
+  // this host starts adding more.
+  void reapOrphanedAcpChildren()
   const bridge = new Bridge()
   const signIn = new CodeBuddySignIn()
 
@@ -1430,11 +1594,14 @@ export const CodeBuddyCliPlugin = async () => {
             if (!Array.isArray(body?.messages)) return jsonError(400, "invalid count_tokens request")
             return handleCountTokens(body)
           }
+          // The directory header survives the entry's body conversion, so it is
+          // read from whichever shape carries the headers here.
+          const headers = init.headers ?? input?.headers
           // This request's account, read per call: the same loader serves every
           // account, and Magpie routes between them.
           try {
             const token = await tokenOf(getAuth)
-            const response = await handleMessages(body, init.signal, bridge, token)
+            const response = await handleMessages(body, init.signal, bridge, token, headers)
             if (body.stream === false && response.ok) {
               return new Response(JSON.stringify(await collectJson(response.body)), {
                 status: 200,
@@ -1522,6 +1689,8 @@ export const _internal = {
   modelsFromSession,
   resolveModel,
   handleMessages,
+  resolveCwd,
+  sessionConfiguration,
   anthropicStream,
   toolResultsOf,
   toolResultValue,

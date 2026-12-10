@@ -1,6 +1,6 @@
 import { test } from "node:test"
 import assert from "node:assert/strict"
-import { SessionPool, poolLimits } from "../session-pool.mjs"
+import { SessionPool, poolLimits, prewarmEnabled } from "../session-pool.mjs"
 
 function deferred() {
   let resolve
@@ -204,4 +204,13 @@ test("catalog probes share capacity and queued claims wake on release, abort and
   await pool.close()
   assert.equal(await closing, null)
   assert.equal(counts.live, 0)
+})
+
+test("prewarm is off unless explicitly enabled", () => {
+  assert.equal(prewarmEnabled({}), false)
+  assert.equal(prewarmEnabled({ CODEBUDDY_BRIDGE_PREWARM: "" }), false)
+  assert.equal(prewarmEnabled({ CODEBUDDY_BRIDGE_PREWARM: "0" }), false)
+  assert.equal(prewarmEnabled({ CODEBUDDY_BRIDGE_PREWARM: "1" }), true)
+  assert.equal(prewarmEnabled({ CODEBUDDY_BRIDGE_PREWARM: "true" }), true)
+  assert.equal(prewarmEnabled({ CODEBUDDY_BRIDGE_PREWARM: "on" }), true)
 })

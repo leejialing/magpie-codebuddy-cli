@@ -373,10 +373,21 @@ export function historyKey(body) {
 // Keep it ordinary whitespace so clients can hide it without showing a label.
 export const STREAM_THINKING_LEAD = " "
 
+// The lead is a text block of its own, and its position depends on where the
+// first thought chunk fell: clients keep one text part per message, so the lead
+// may sit between thinking blocks. Compare assistant content without it.
+function withoutThinkingLead(message) {
+  const blocks = message?.content
+  if (message?.role !== "assistant" || !Array.isArray(blocks)) return blocks
+  const index = blocks.findIndex((block) => block?.type === "text" && block.text === STREAM_THINKING_LEAD)
+  if (index < 0) return blocks
+  return [...blocks.slice(0, index), ...blocks.slice(index + 1)]
+}
+
 function hasThinkingLead(message) {
   const blocks = message?.content
-  return message?.role === "assistant" && Array.isArray(blocks) && blocks.length > 1 &&
-    blocks[0]?.type === "text" && blocks[0].text === STREAM_THINKING_LEAD
+  return message?.role === "assistant" && Array.isArray(blocks) &&
+    blocks.some((block) => block?.type === "text" && block.text === STREAM_THINKING_LEAD)
 }
 
 // Gateways may turn strings into text blocks, merge adjacent text deltas, omit
@@ -418,8 +429,7 @@ export function historyExtends(history, previous) {
   if (!Array.isArray(previous)) return true
   if (!Array.isArray(history) || history.length < previous.length) return false
   const comparable = (message) => ({ role: message?.role,
-    content: comparableContent(hasThinkingLead(message) ? message.content.slice(1) : message?.content,
-      message?.role === "assistant") })
+    content: comparableContent(withoutThinkingLead(message), message?.role === "assistant") })
   for (let index = 0; index < previous.length; index++) {
     const actual = comparable(history[index])
     const expected = comparable(previous[index])

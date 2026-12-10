@@ -21,6 +21,13 @@ export function poolLimits(env = process.env) {
   }
 }
 
+// Off by default: a spare halves the next turn's startup latency but keeps a
+// second CLI process resident for every plugin instance.
+export function prewarmEnabled(env = process.env) {
+  const value = String(env.CODEBUDDY_BRIDGE_PREWARM ?? "").trim().toLowerCase()
+  return value === "1" || value === "true" || value === "on" || value === "yes"
+}
+
 export class SessionPool {
   #sessions = new Map()
   #locks = new Map()

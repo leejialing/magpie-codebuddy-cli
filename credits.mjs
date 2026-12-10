@@ -54,9 +54,10 @@ export async function creditUsage(token, { uid, fetch: fetcher = globalThis.fetc
   const access = validToken(token)
   const userId = uid || identity.uid
   if (!access) return fail('未配置 CodeBuddy 账号授权。')
-  if (typeof userId !== 'string' || !/^[A-Za-z0-9_-]{1,256}$/.test(userId)) {
-    return fail('此授权缺少账号标识，请重新授权后查询积分。')
-  }
+  // The endpoint decides the account from the token alone, so X-User-Id is
+  // redundant. A pasted non-JWT token has no uid claim: send the header only
+  // when a valid uid is known, and never block the meter for its absence.
+  const headerUser = typeof userId === 'string' && /^[A-Za-z0-9_-]{1,256}$/.test(userId) ? userId : ''
   const signal = AbortSignal.timeout(15000)
   const from = chinaTime(new Date(now))
   const to = chinaTime(new Date(now + 100 * 366 * 86400000))
@@ -67,7 +68,8 @@ export async function creditUsage(token, { uid, fetch: fetcher = globalThis.fetc
     for (let page = 1; page <= MAX_PAGES; page++) {
       const response = await fetcher(ENDPOINT, {
         method: 'POST', redirect: 'error', signal,
-        headers: { Authorization: `Bearer ${access}`, 'X-User-Id': userId,
+        headers: { Authorization: `Bearer ${access}`,
+          ...(headerUser ? { 'X-User-Id': headerUser } : {}),
           'Content-Type': 'application/json', Accept: 'application/json', 'User-Agent': USER_AGENT },
         body: JSON.stringify({ PageNumber: page, PageSize: PAGE_SIZE, ProductCode: 'p_tcaca', Status: [0, 3],
           PackageEndTimeRangeBegin: from, PackageEndTimeRangeEnd: to }),

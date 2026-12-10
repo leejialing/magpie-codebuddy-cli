@@ -299,6 +299,12 @@ test('codebuddyLaunchArgs model and effort', () => {
   assert.equal(args[args.indexOf('--effort') + 1], 'high')
 })
 
+test('codebuddyLaunchArgs settings', () => {
+  const args = codebuddyLaunchArgs({ settings: '{"hooks":{"PreToolUse":[]}}' })
+  assert.equal(args[args.indexOf('--settings') + 1], '{"hooks":{"PreToolUse":[]}}')
+  assert.ok(!codebuddyLaunchArgs().includes('--settings'))
+})
+
 test('codebuddyLaunchArgs omits empty values and never adds --effort by default', () => {
   const args = codebuddyLaunchArgs({
     model: '',
