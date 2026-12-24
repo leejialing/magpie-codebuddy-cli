@@ -15,7 +15,8 @@
 
 import { createHash, randomBytes } from "node:crypto"
 import fs from "node:fs"
-import { isAbsolute, resolve } from "node:path"
+import { homedir } from "node:os"
+import { dirname, isAbsolute, join, resolve } from "node:path"
 
 import {
   AcpCancelledError,
@@ -164,6 +165,10 @@ function childEnv(authToken = readToken()) {
 
 // ---- the model catalog ----------------------------------------------------
 
+const CATALOG_CACHE_VERSION = 1
+const CATALOG_CACHE_DIR = "magpie-codebuddy-cli"
+const CATALOG_CACHE_FILE = "catalog-cache.json"
+
 let catalog = null
 let catalogAt = 0
 let catalogPromise = null
@@ -175,6 +180,127 @@ function fallbackCatalog() {
 
 function catalogFresh() {
   return catalog !== null && Date.now() - catalogAt < envNumber("CODEBUDDY_BRIDGE_CATALOG_TTL_MS", DEFAULT_MODEL_CATALOG_TTL_MS)
+}
+
+function catalogCachePath() {
+  const override = process.env.CODEBUDDY_BRIDGE_CATALOG_CACHE
+  if (typeof override === "string" && override.trim()) {
+    const trimmed = override.trim()
+    if (/^(?:0|false|off|none)$/i.test(trimmed)) return null
+    return resolve(trimmed)
+  }
+  try {
+    if (process.platform === "win32") {
+      const base = process.env.LOCALAPPDATA?.trim() || join(homedir(), "AppData", "Local")
+      return join(base, CATALOG_CACHE_DIR, CATALOG_CACHE_FILE)
+    }
+    const base = process.env.XDG_CACHE_HOME?.trim() || join(homedir(), ".cache")
+    return join(base, CATALOG_CACHE_DIR, CATALOG_CACHE_FILE)
+  } catch {
+    return null
+  }
+}
+
+// Stable per-account cache key for disk persistence. Uses a hash of the JWT
+// account uid when available so token refreshes keep the cached catalog; falls
+// back to the token hash for opaque tokens and "cli" for the default account.
+function catalogCacheKey(token) {
+  const raw = typeof token === "string" ? token.trim() : ""
+  if (!raw) return "cli"
+  const { uid } = tokenIdentity(raw)
+  if (uid) return `uid:${createHash("sha256").update(uid).digest("hex").slice(0, 16)}`
+  return `tok:${accountKeyOf(raw)}`
+}
+
+function sanitizeCachedModels(raw) {
+  if (!Array.isArray(raw) || !raw.length) return null
+  const out = []
+  const seen = new Set()
+  for (const entry of raw) {
+    if (!entry || typeof entry !== "object" || typeof entry.id !== "string" || !entry.id) continue
+    if (seen.has(entry.id)) continue
+    seen.add(entry.id)
+    const efforts = Array.isArray(entry.efforts)
+      ? entry.efforts.filter((value) => typeof value === "string" && value)
+      : []
+    out.push({
+      id: entry.id,
+      name: typeof entry.name === "string" && entry.name ? entry.name : entry.id,
+      context: positive(entry.context, 0) || undefined,
+      ...(positive(entry.output, 0) ? { output: positive(entry.output, 0) } : {}),
+      reasoning: entry.reasoning === true,
+      images: entry.images === true,
+      efforts,
+      credits: typeof entry.credits === "string" ? entry.credits : undefined,
+    })
+  }
+  return out.length ? out : null
+}
+
+function readCatalogStore(filePath) {
+  try {
+    const parsed = JSON.parse(fs.readFileSync(filePath, "utf8"))
+    if (!parsed || typeof parsed !== "object" || parsed.version !== CATALOG_CACHE_VERSION) return null
+    if (!parsed.accounts || typeof parsed.accounts !== "object" || Array.isArray(parsed.accounts)) return null
+    return parsed
+  } catch {
+    return null
+  }
+}
+
+function readCatalogCache(key) {
+  const filePath = catalogCachePath()
+  if (!filePath) return null
+  const store = readCatalogStore(filePath)
+  const entry = store?.accounts?.[key]
+  if (!entry || typeof entry !== "object") return null
+  return sanitizeCachedModels(entry.models)
+}
+
+function writeCatalogCache(key, models) {
+  if (!Array.isArray(models) || !models.length) return
+  const filePath = catalogCachePath()
+  if (!filePath) return
+  let tmpPath = ""
+  try {
+    const existing = readCatalogStore(filePath)
+    const accounts = existing ? { ...existing.accounts } : {}
+    accounts[key] = { updatedAt: Date.now(), models }
+    const keys = Object.keys(accounts)
+    if (keys.length > ACCOUNT_CATALOG_LIMIT) {
+      keys
+        .sort((a, b) => (Number(accounts[a]?.updatedAt) || 0) - (Number(accounts[b]?.updatedAt) || 0))
+        .slice(0, keys.length - ACCOUNT_CATALOG_LIMIT)
+        .forEach((oldest) => { delete accounts[oldest] })
+    }
+    const dir = dirname(filePath)
+    fs.mkdirSync(dir, { recursive: true })
+    tmpPath = `${filePath}.${process.pid}.${randomBytes(4).toString("hex")}.tmp`
+    fs.writeFileSync(tmpPath, JSON.stringify({ version: CATALOG_CACHE_VERSION, accounts }), "utf8")
+    fs.renameSync(tmpPath, filePath)
+    tmpPath = ""
+  } catch (error) {
+    if (tmpPath) {
+      try { fs.rmSync(tmpPath, { force: true }) } catch {}
+    }
+    log(`catalog cache write failed: ${String(error?.message ?? error)}`)
+  }
+}
+
+async function raceCatalogWait(promise) {
+  const waitMs = envNumber("CODEBUDDY_BRIDGE_CATALOG_WAIT_MS", CATALOG_WAIT_MS)
+  let timer
+  try {
+    await Promise.race([
+      promise,
+      new Promise((resolve) => {
+        timer = setTimeout(resolve, waitMs)
+        timer.unref?.()
+      }),
+    ])
+  } finally {
+    clearTimeout(timer)
+  }
 }
 
 // The models CodeBuddy offers this client. ACP reports them in session/new,
@@ -214,6 +340,8 @@ export function modelsFromSession(session) {
  */
 function refreshCatalog(pool) {
   if (catalogPromise) return catalogPromise
+  const token = readToken()
+  const cacheKey = catalogCacheKey(token)
   catalogPromise = (async () => {
     try {
       const launch = await launchOf()
@@ -225,13 +353,14 @@ function refreshCatalog(pool) {
         launch,
         argv: codebuddyLaunchArgs({ sessionPersistence: false }),
         cwd: process.cwd(),
-        env: childEnv(),
+        env: childEnv(token),
         startTimeoutMs: envNumber("CODEBUDDY_BRIDGE_START_TIMEOUT_MS", CATALOG_PROBE_TIMEOUT_MS),
       }), modelsFromSession)
       if (models.length) {
         catalog = models
         catalogAt = Date.now()
         catalogError = null
+        writeCatalogCache(cacheKey, models)
         log(`catalog: ${models.length} models from codebuddy`)
       }
       return models.length ? models : null
@@ -248,23 +377,16 @@ function refreshCatalog(pool) {
 
 async function currentCatalog({ wait = false, pool } = {}) {
   if (catalogFresh()) return catalog
+  const cacheKey = catalogCacheKey(readToken())
   const promise = refreshCatalog(pool)
   if (wait) {
     const models = await promise
     if (models?.length) return models
   } else {
     // Give a warm probe a short head start, then answer with what we have.
-    let timer
-    try {
-      await Promise.race([promise, new Promise((resolve) => {
-        timer = setTimeout(resolve, CATALOG_WAIT_MS)
-        timer.unref?.()
-      })])
-    } finally {
-      clearTimeout(timer)
-    }
+    await raceCatalogWait(promise)
   }
-  return catalog ?? fallbackCatalog()
+  return catalog ?? readCatalogCache(cacheKey) ?? fallbackCatalog()
 }
 
 // Per-account catalogs. Magpie asks each account for its own list, and the
@@ -275,38 +397,43 @@ const ACCOUNT_CATALOG_LIMIT = 32
 
 async function catalogFor(token, pool) {
   const key = accountKeyOf(token)
+  const cacheKey = catalogCacheKey(token)
   const cached = accountCatalogs.get(key)
   if (cached && Date.now() - cached.at < envNumber("CODEBUDDY_BRIDGE_CATALOG_TTL_MS", DEFAULT_MODEL_CATALOG_TTL_MS)) {
     return cached.models
   }
-  if (accountCatalogPending.has(key)) return accountCatalogPending.get(key)
-  const pending = (async () => {
-    try {
-      const launch = await launchOf()
-      if (!launch) return cached?.models ?? fallbackCatalog()
-      const models = await pool.probe(() => openCodeBuddySession({
-        launch,
-        argv: codebuddyLaunchArgs({ sessionPersistence: false }),
-        cwd: process.cwd(),
-        env: childEnv(token),
-        startTimeoutMs: envNumber("CODEBUDDY_BRIDGE_START_TIMEOUT_MS", CATALOG_PROBE_TIMEOUT_MS),
-      }), modelsFromSession)
-      if (!models.length) return cached?.models ?? fallbackCatalog()
-      accountCatalogs.set(key, { at: Date.now(), models })
-      while (accountCatalogs.size > ACCOUNT_CATALOG_LIMIT) {
-        accountCatalogs.delete(accountCatalogs.keys().next().value)
+  let pending = accountCatalogPending.get(key)
+  if (!pending) {
+    pending = (async () => {
+      try {
+        const launch = await launchOf()
+        if (!launch) return null
+        const models = await pool.probe(() => openCodeBuddySession({
+          launch,
+          argv: codebuddyLaunchArgs({ sessionPersistence: false }),
+          cwd: process.cwd(),
+          env: childEnv(token),
+          startTimeoutMs: envNumber("CODEBUDDY_BRIDGE_START_TIMEOUT_MS", CATALOG_PROBE_TIMEOUT_MS),
+        }), modelsFromSession)
+        if (!models.length) return null
+        accountCatalogs.set(key, { at: Date.now(), models })
+        while (accountCatalogs.size > ACCOUNT_CATALOG_LIMIT) {
+          accountCatalogs.delete(accountCatalogs.keys().next().value)
+        }
+        writeCatalogCache(cacheKey, models)
+        return models
+      } catch (error) {
+        catalogError = String(error?.message ?? error)
+        log(`catalog probe failed for an account: ${catalogError}`)
+        return null
+      } finally {
+        accountCatalogPending.delete(key)
       }
-      return models
-    } catch (error) {
-      catalogError = String(error?.message ?? error)
-      log(`catalog probe failed for an account: ${catalogError}`)
-      return cached?.models ?? fallbackCatalog()
-    } finally {
-      accountCatalogPending.delete(key)
-    }
-  })()
-  accountCatalogPending.set(key, pending)
-  return pending
+    })()
+    accountCatalogPending.set(key, pending)
+  }
+  await raceCatalogWait(pending)
+  return accountCatalogs.get(key)?.models ?? cached?.models ?? readCatalogCache(cacheKey) ?? fallbackCatalog()
 }
 
 /** The catalog entry for a requested model id, matching loosely. */
@@ -1697,4 +1824,8 @@ export const _internal = {
   startTurn,
   continueTurn,
   fallbackCatalog,
+  catalogCachePath,
+  catalogCacheKey,
+  readCatalogCache,
+  writeCatalogCache,
 }

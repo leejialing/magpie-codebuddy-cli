@@ -2,13 +2,22 @@
 // ACP process, so the whole path (request → ACP prompt → MCP tool → SSE) runs
 // without the real CLI and without spending credits.
 
-import { test } from "node:test"
+import { after, before, test } from "node:test"
 import assert from "node:assert/strict"
 import { mkdtempSync, readFileSync, writeFileSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 
 import { startFakeAcp, AcpClient, waitFor, sseParse, readRecord } from "./testkit.mjs"
+
+const oldCatalogCache = process.env.CODEBUDDY_BRIDGE_CATALOG_CACHE
+before(() => {
+  process.env.CODEBUDDY_BRIDGE_CATALOG_CACHE = "0"
+})
+after(() => {
+  if (oldCatalogCache === undefined) delete process.env.CODEBUDDY_BRIDGE_CATALOG_CACHE
+  else process.env.CODEBUDDY_BRIDGE_CATALOG_CACHE = oldCatalogCache
+})
 
 // The plugin discovers the CLI through platform.mjs; pointing it at a script we
 // write means the fake is what gets spawned.
