@@ -237,7 +237,7 @@ curl -N http://127.0.0.1:3425/v1/messages \
 
 客户端两个渠道都不传时，原生工具仍在宿主目录（或 `CODEBUDDY_BRIDGE_CWD` 指定的目录）里执行，**不保证是客户端项目目录**。
 
-客户端声明了同义工具时（`read_file` 对应 `Read`、`write_file` 对应 `Write`、`edit_file` 对应 `Edit`、`bash` 对应 `Bash`，以及 `glob`、`grep`、`web_fetch`、`web_search`），插件用 `--settings` 注入一条 `PreToolUse` 钩子拒绝对应的原生工具，拒绝理由指回 `mcp__client-tools__<客户端工具名>`。模型因此改用客户端工具，调用与批准都发生在客户端；钩子拒绝只对模型报错，不会中断本轮。只按同义名称匹配，客户端工具名对不上时原生工具照旧，不会把工作堵死。
+客户端声明了同义工具时（`read_file` 对应 `Read`、`write_file` 对应 `Write`、`edit_file` 对应 `Edit`、`bash` 对应 `Bash`，以及 `glob`、`grep`、`web_fetch`、`web_search`），插件用 `--settings` 注入一条 `PreToolUse` 钩子拒绝对应的原生工具，拒绝理由指回 `mcp__client-tools__<客户端工具名>`。模型因此改用客户端工具，调用与批准都发生在客户端；钩子拒绝只对模型报错，不会中断本轮。另识别两类通用工具的别名：客户端的 `exec_command`（以及 `shell`）作为 Bash，并代管 Read、Glob、Grep、WebFetch；`apply_patch` 代管 Edit、Write、MultiEdit。客户端的 `view_image`、`write_stdin` 等专用工具不被当作这些原生工具的替代。客户端工具名对不上时原生工具照旧，不会把工作堵死。
 
 设 `CODEBUDDY_BRIDGE_NATIVE_TOOLS=allow` 关闭这一接管，原生工具一律由 CLI 执行。设 `CODEBUDDY_BRIDGE_NATIVE_TOOLS=0` 则拒绝全部原生工具（此时 CLI 可能把拒绝视为本轮取消），不要同时开启 `CODEBUDDY_BRIDGE_SKIP_PERMISSIONS`。Windows 没有 `printf`，钩子不注入，原生工具行为等同于 `allow`。
 
@@ -299,7 +299,7 @@ Magpie 的 Provider Concurrency 和本插件的进程上限是两处设置，可
 | `CODEBUDDY_BRIDGE_TOOL_TIMEOUT_MS` | `1800000` | 每次工具响应后等待有效客户端续接的时限 |
 | `CODEBUDDY_BRIDGE_CATALOG_TTL_MS` | `300000` | 模型目录缓存时长 |
 | `CODEBUDDY_BRIDGE_CWD` | 宿主 `process.cwd()` | 请求未给 `metadata.cwd` 时 CLI 会话的工作目录，必须为已存在的绝对路径 |
-| `CODEBUDDY_BRIDGE_NATIVE_TOOLS` | 接管 | 客户端有同义工具时交给客户端执行（`shell` 视为 `Bash` 的同义工具）；`allow` 全部交给 CLI；`0` 拒绝全部原生工具 |
+| `CODEBUDDY_BRIDGE_NATIVE_TOOLS` | 接管 | 客户端有同义工具时交给客户端执行（`shell` / `exec_command` 视为 `Bash`，`apply_patch` 视为 Edit/Write）；`allow` 全部交给 CLI；`0` 拒绝全部原生工具 |
 | `CODEBUDDY_BRIDGE_SKIP_PERMISSIONS` | 关闭 | 设 `1` 添加 `--dangerously-skip-permissions`，仅用于明确可信的环境 |
 | `CODEBUDDY_AUTH_TOKEN` | 未设置 | 无账号回调时的默认 token |
 | `CODEBUDDY_AUTH_TOKEN_FILE` | 未设置 | 同上，读取裸 token 或含 `accessToken` / `auth.accessToken` 的 JSON |

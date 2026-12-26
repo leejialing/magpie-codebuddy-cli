@@ -542,9 +542,48 @@ test("native tools stay when the client declares nothing of that intent", () => 
 
 test("a client's shell tool takes the place of Bash", () => {
   // `shell` is a command runner under another name, so a shell command must run
-  // as the client's call where the client can see and approve it.
-  assert.deepEqual(nativeToolShadow([{ name: "shell" }]), [{ native: "Bash", client: "shell" }])
-  assert.deepEqual(nativeToolShadow([{ name: "bash" }, { name: "shell" }]), [{ native: "Bash", client: "bash" }])
+  // as the client's call where the client can see and approve it. File reads and
+  // searches also become its commands instead of running hidden on the host.
+  assert.deepEqual(nativeToolShadow([{ name: "shell" }]), [
+    { native: "Read", client: "shell" },
+    { native: "Bash", client: "shell" },
+    { native: "Glob", client: "shell" },
+    { native: "Grep", client: "shell" },
+    { native: "WebFetch", client: "shell" },
+  ])
+  assert.deepEqual(nativeToolShadow([{ name: "bash" }, { name: "shell" }]), [
+    { native: "Read", client: "bash" },
+    { native: "Bash", client: "bash" },
+    { native: "Glob", client: "bash" },
+    { native: "Grep", client: "bash" },
+    { native: "WebFetch", client: "bash" },
+  ])
+})
+
+test("Codex tools take over the native tools they replace", () => {
+  const tools = [
+    { name: "exec_command" }, { name: "write_stdin" }, { name: "apply_patch" },
+    { name: "view_image" }, { name: "web_search" }, { name: "list_agent_models" },
+  ]
+  assert.deepEqual(nativeToolShadow(tools), [
+    { native: "Read", client: "exec_command" },
+    { native: "Write", client: "apply_patch" },
+    { native: "Edit", client: "apply_patch" },
+    { native: "MultiEdit", client: "apply_patch" },
+    { native: "Bash", client: "exec_command" },
+    { native: "Glob", client: "exec_command" },
+    { native: "Grep", client: "exec_command" },
+    { native: "WebFetch", client: "exec_command" },
+    { native: "WebSearch", client: "web_search" },
+  ])
+})
+
+test("apply_patch shadows editors without a shell tool", () => {
+  assert.deepEqual(nativeToolShadow([{ name: "apply_patch" }]), [
+    { native: "Write", client: "apply_patch" },
+    { native: "Edit", client: "apply_patch" },
+    { native: "MultiEdit", client: "apply_patch" },
+  ])
 })
 
 test("the hook blocks the native tool and names the client one", () => {

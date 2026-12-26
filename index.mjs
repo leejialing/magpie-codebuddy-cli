@@ -491,7 +491,8 @@ export function decidePermission({ options, toolCall }, { allowNative = false } 
 // ---- native tool shadowing ----------------------------------------------
 
 // Native tools a client can take over by declaring a tool of its own with the
-// same intent. Only the ones whose work a client tool can do.
+// same intent, or a general-purpose tool that does the same work under another
+// name.
 const SHADOWABLE_NATIVE_TOOLS = ["Read", "Write", "Edit", "MultiEdit", "Bash", "Glob", "Grep", "WebFetch", "WebSearch"]
 
 // `read_file` and `Read` are one intent under two naming conventions.
@@ -499,34 +500,51 @@ function toolIntent(name) {
   return String(name ?? "").toLowerCase().replace(/[^a-z0-9]/g, "").replace(/(files?|paths?|text|contents)$/, "")
 }
 
-// A client's command tool may be named `shell` rather than `bash`. That name is
-// unambiguous, so it stands in for Bash the way `run_command` does not: the
-// latter could be any command runner, and refusing Bash for it would leave the
-// work with nowhere to go.
-const CLIENT_INTENT_ALIASES = new Map([["shell", "bash"]])
+// Client tools known to do a native tool's work under another name. Codex
+// declares its unified shell as `exec_command` and its editor as the freeform
+// `apply_patch`, so without these aliases every command and edit ran inside the
+// ACP process and never appeared in the client's transcript.
+const CLIENT_INTENT_ALIASES = new Map([
+  ["shell", ["bash"]],
+  ["execcommand", ["bash"]],
+  ["applypatch", ["edit", "write", "multiedit"]],
+])
 
-function clientIntent(name) {
+function clientIntents(name) {
   const intent = toolIntent(name)
-  return CLIENT_INTENT_ALIASES.get(intent) ?? intent
+  return CLIENT_INTENT_ALIASES.get(intent) ?? [intent]
 }
+
+// File work these native tools do is ordinary shell work, so a client command
+// runner (`exec_command`, `shell`, `bash`) can carry it visibly on the client
+// when the client has no dedicated tool of that intent.
+const COMMAND_BACKED_NATIVE_TOOLS = new Set(["Read", "Glob", "Grep", "WebFetch"])
+const PATCH_BACKED_NATIVE_TOOLS = new Set(["Edit", "Write", "MultiEdit"])
 
 /**
  * The native tools this request's own tools stand in for, native name first.
  *
- * Only an exact intent match counts. A client tool that merely reads like one of
- * these (`run_command` for Bash) leaves the native tool alone: refusing a native
- * tool with no client replacement would block the work instead of handing it on.
+ * A client tool that merely reads like one of these (`run_command` for Bash)
+ * leaves the native tool alone: refusing a native tool with no client
+ * replacement would block the work instead of handing it on. A client's shell
+ * tool, however, can read, search and fetch through commands, and its patch tool
+ * can edit and write files, so those native tools follow it to the client too.
  */
 export function nativeToolShadow(tools) {
   const byIntent = new Map()
   for (const tool of Array.isArray(tools) ? tools : []) {
     if (typeof tool?.name !== "string" || !tool.name) continue
-    const intent = clientIntent(tool.name)
-    if (!byIntent.has(intent)) byIntent.set(intent, tool.name)
+    for (const intent of clientIntents(tool.name)) {
+      if (!byIntent.has(intent)) byIntent.set(intent, tool.name)
+    }
   }
+  const command = byIntent.get("bash")
+  const patch = byIntent.get("applypatch")
   const shadow = []
   for (const native of SHADOWABLE_NATIVE_TOOLS) {
-    const client = byIntent.get(toolIntent(native))
+    let client = byIntent.get(toolIntent(native))
+    if (!client && command && COMMAND_BACKED_NATIVE_TOOLS.has(native)) client = command
+    if (!client && patch && PATCH_BACKED_NATIVE_TOOLS.has(native)) client = patch
     if (client) shadow.push({ native, client })
   }
   return shadow
