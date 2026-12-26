@@ -1330,9 +1330,24 @@ async function handleMessages(body, signal, bridge, authToken, headers) {
     && session.history.length === history.length && historyExtends(history, session.history)
 
   const live = bridge.pool.peek(convKey)
-  const results = toolResultsOf(normalized, bridge)
-  if (results.some(({ call }) => call && call.session !== live)) {
-    return jsonError(409, "this tool result belongs to a different account, model, or tool configuration")
+  let results = toolResultsOf(normalized, bridge)
+
+  // A held tool result whose call belongs to another live session cannot be
+  // continued on `live`. That happens when the client changes the tool schema,
+  // system prompt, effort or account before the tool round finishes — most
+  // notably context compaction, which sends the pending tool_result under a
+  // summarizer system prompt and a different tool list (so `convKey` differs and
+  // `live` is null). Settle those abandoned turns so their CLI prompts unblock,
+  // and replay them as transcript text on a fresh process instead of failing
+  // with a 409 that compaction retries can never get past.
+  const foreignResults = results.filter(({ call }) => call && call.session !== live)
+  if (foreignResults.length) {
+    log("tool result belongs to another live session configuration; replaying on a fresh CodeBuddy process")
+    const foreignTurns = new Set(foreignResults.map(({ call }) => call.turn).filter(Boolean))
+    for (const turn of foreignTurns) {
+      void bridge.retireTurn(turn).catch(() => {})
+    }
+    results = results.filter(({ call }) => !call || call.session === live)
   }
 
   // A tool round for a turn that is still open on a live session.

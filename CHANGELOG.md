@@ -2,6 +2,7 @@
 
 ## 未发布
 
+- 修复上下文压缩（compact）撞上尚未收尾的工具调用时报 HTTP 409（`this tool result belongs to a different account, model, or tool configuration`）导致压缩失败并触发 Magpie 路由组冷却的问题：当请求携带的工具结果属于另一会话配置（compact 改变了 system prompt 或工具列表）时，结束原挂起轮次并用请求自带的完整历史在新进程重放，不再直接拒绝。
 - Codex 桌面端/CLI 的工具调用不再在插件宿主内静默执行：识别 Codex 的 `exec_command`（对应 Bash，并代管 Read、Glob、Grep、WebFetch）与 `apply_patch`（对应 Edit、Write、MultiEdit），通过客户端 MCP 工具桥接回传，Codex 的 Responses 流中能看到命令与文件修改。
 - 默认关闭单空格正文兼容措施（`CODEBUDDY_BRIDGE_THINKING_LEAD` 改为设 `1` 才开启）。新版 Magpie 已把空白正文归为 `eventBlank`，不再因此放行思考缓冲；而在 Codex/Responses 路径下，这个空格块会被转换成一条空白 assistant 消息，关闭当前 reasoning 项，把一次连续思考拆成两个 reasoning 项。旧版 Magpie 仍可按需开启。
 - 宿主被强制终止后遗留的 `codebuddy --acp` 子进程会被彻底回收：除 `PPID=1` 外，也识别 Linux 上被 `systemd --user` 收养的孤儿；读取进程表时固定输出宽度（`ps -ww`），不受 `COLUMNS` 或窗口宽度影响。

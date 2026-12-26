@@ -473,6 +473,54 @@ test("a tool result for a call this bridge never made is refused", async (t) => 
   assert.equal(status, 200)
 })
 
+test("compaction with a pending tool result and a different system prompt or tools replays instead of returning 409", async (t) => {
+  const { dir, launcher, record } = fakeLaunch({
+    prompts: [
+      { text: ["compacted summary"], mcpCalls: [{ name: "lookup", arguments: { city: "Paris" }, fold: false }] },
+    ],
+    fallbackPrompt: { text: ["compacted summary"], mcpCalls: [] },
+  })
+  cleanups.push(() => rmSync(dir, { recursive: true, force: true }))
+  process.env.CODEBUDDY_PATH = launcher
+  t.after(() => {
+    delete process.env.CODEBUDDY_PATH
+    cleanupAll()
+  })
+
+  const { CodeBuddyCliPlugin } = await import("../index.mjs")
+  const hooks = await CodeBuddyCliPlugin()
+  t.after(() => hooks.dispose?.())
+
+  const tools = [{ name: "lookup", description: "Look up a city", input_schema: { type: "object" } }]
+  const base = { model: "codebuddy-cli/hy3", max_tokens: 200, stream: true, tools }
+  const first = await ask(hooks, { ...base, system: "You are a coding agent", messages: [{ role: "user", content: "weather?" }] })
+  assert.equal(first.status, 200)
+  assert.equal(stopOf(first.events), "tool_use")
+  const toolUse = blocksOf(first.events).find((block) => block.type === "tool_use")
+  assert.ok(toolUse)
+
+  // Codex compaction keeps the pending tool_result in the transcript but sends
+  // a summarizer system prompt and a different tool list, which changes convKey.
+  const compacted = await ask(hooks, {
+    ...base,
+    system: "You summarize conversations",
+    tools: [],
+    messages: [
+      { role: "user", content: "weather?" },
+      { role: "assistant", content: blocksOf(first.events) },
+      { role: "user", content: [{ type: "tool_result", tool_use_id: toolUse.id, content: "18C" }] },
+    ],
+  })
+  assert.equal(compacted.status, 200, compacted.text)
+  const summaryText = blocksOf(compacted.events).filter((block) => block.type === "text").map((block) => block.text).join("")
+  assert.ok(summaryText.length > 0, "compaction returns an answer instead of stalling on a tool call")
+
+  const prompts = readRecord(record).filter((row) => row.method === "session/prompt")
+  assert.equal(prompts.length, 2)
+  assert.notEqual(prompts[0].params.sessionId, prompts[1].params.sessionId, "compaction replays on a fresh process")
+  assert.match(JSON.stringify(prompts[1].params.prompt), /18C/, "the pending tool result is replayed into the compact prompt")
+})
+
 test("an authentication failure becomes a 401 the client can act on", async (t) => {
   const { dir, launcher } = fakeLaunch({ prompts: [{ stopReason: "refusal", authFailure: true }] })
   cleanups.push(() => rmSync(dir, { recursive: true, force: true }))
