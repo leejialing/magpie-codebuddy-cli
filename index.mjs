@@ -563,7 +563,11 @@ export function nativeToolShadow(tools) {
 export function nativeToolSettings(shadow) {
   if (!Array.isArray(shadow) || !shadow.length) return ""
   const hooks = shadow.map(({ native, client }) => ({
-    matcher: native,
+    // CodeBuddy tests matcher with `new RegExp(matcher).test(tool_name)`.
+    // Without anchors, "Bash" also matches the bridge's own client tool
+    // `mcp__client-tools__Bash` (and a client's MCP tools ending in `__Read`),
+    // trapping the model in a loop where the recommended tool is denied too.
+    matcher: `^${native}$`,
     hooks: [{
       type: "command",
       command: `printf '%s' '${JSON.stringify({

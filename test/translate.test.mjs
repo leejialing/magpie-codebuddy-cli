@@ -589,7 +589,13 @@ test("apply_patch shadows editors without a shell tool", () => {
 test("the hook blocks the native tool and names the client one", () => {
   const settings = JSON.parse(nativeToolSettings([{ native: "Read", client: "read_file" }]))
   const hook = settings.hooks.PreToolUse[0]
-  assert.equal(hook.matcher, "Read")
+  assert.equal(hook.matcher, "^Read$")
+  const regex = new RegExp(hook.matcher)
+  assert.equal(regex.test("Read"), true)
+  assert.equal(regex.test("mcp__client-tools__read_file"), false)
+  assert.equal(regex.test("mcp__client-tools__Read"), false)
+  assert.equal(regex.test("mcp__client-tools__Bash"), false)
+  assert.equal(regex.test("thread_Read"), false)
   const run = spawnSync("/bin/sh", ["-c", hook.hooks[0].command], { encoding: "utf8" })
   assert.equal(run.status, 0)
   const out = JSON.parse(run.stdout).hookSpecificOutput
