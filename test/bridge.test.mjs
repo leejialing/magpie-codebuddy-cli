@@ -188,16 +188,58 @@ test("a text turn streams through the plugin as Anthropic SSE", async (t) => {
   assert.equal(messageDelta.usage.output_tokens, 5)
 })
 
-test("one whitespace lead follows the first thought chunk and survives omitted or merged history", async (t) => {
+test("thinking streams as one block without a whitespace lead and survives history", async (t) => {
   const { dir, launcher, record } = fakeLaunch({ prompts: [1, 2, 3].map((n) => ({
     thinking: ["pon", "dering"], text: [`answer${n}`],
   })) })
   process.env.CODEBUDDY_PATH = launcher
+  const oldLead = process.env.CODEBUDDY_BRIDGE_THINKING_LEAD
+  delete process.env.CODEBUDDY_BRIDGE_THINKING_LEAD
   const { CodeBuddyCliPlugin } = await import("../index.mjs")
   const hooks = await CodeBuddyCliPlugin()
   t.after(async () => {
     await hooks.dispose?.()
     delete process.env.CODEBUDDY_PATH
+    if (oldLead === undefined) delete process.env.CODEBUDDY_BRIDGE_THINKING_LEAD
+    else process.env.CODEBUDDY_BRIDGE_THINKING_LEAD = oldLead
+    rmSync(dir, { recursive: true, force: true })
+  })
+
+  const messages = [{ role: "user", content: "hi" }]
+  for (let n = 1; n <= 3; n++) {
+    const { status, events } = await ask(hooks, {
+      model: "codebuddy-cli/hy3", max_tokens: 100, stream: true,
+      thinking: { type: "enabled", budget_tokens: 1024 }, messages,
+    })
+    assert.equal(status, 200)
+    const blocks = blocksOf(events)
+    assert.deepEqual(blocks.map((block) => block.type), ["thinking", "text"])
+    assert.equal(blocks[0].thinking, "pondering")
+    assert.equal(blocks[1].text, `answer${n}`)
+    assert.deepEqual(events.filter((event) => event.type === "content_block_delta").map((event) => event.delta.type),
+      ["thinking_delta", "thinking_delta", "signature_delta", "text_delta"])
+    assert.equal(stopOf(events), "end_turn")
+    messages.push({ role: "assistant", content: `answer${n}` }, { role: "user", content: `next${n}` })
+  }
+  const prompts = readRecord(record).filter((row) => row.method === "session/prompt")
+  assert.equal(prompts.length, 3)
+  assert.equal(new Set(prompts.map((row) => row.params.sessionId)).size, 1)
+})
+
+test("opt-in whitespace lead follows the first thought chunk and survives omitted or merged history", async (t) => {
+  const { dir, launcher, record } = fakeLaunch({ prompts: [1, 2, 3].map((n) => ({
+    thinking: ["pon", "dering"], text: [`answer${n}`],
+  })) })
+  process.env.CODEBUDDY_PATH = launcher
+  const oldLead = process.env.CODEBUDDY_BRIDGE_THINKING_LEAD
+  process.env.CODEBUDDY_BRIDGE_THINKING_LEAD = "1"
+  const { CodeBuddyCliPlugin } = await import("../index.mjs")
+  const hooks = await CodeBuddyCliPlugin()
+  t.after(async () => {
+    await hooks.dispose?.()
+    delete process.env.CODEBUDDY_PATH
+    if (oldLead === undefined) delete process.env.CODEBUDDY_BRIDGE_THINKING_LEAD
+    else process.env.CODEBUDDY_BRIDGE_THINKING_LEAD = oldLead
     rmSync(dir, { recursive: true, force: true })
   })
 
@@ -227,10 +269,11 @@ test("one whitespace lead follows the first thought chunk and survives omitted o
   assert.equal(new Set(prompts.map((row) => row.params.sessionId)).size, 1)
 })
 
-test("whitespace lead is optional and never added to a nonstream reply", async (t) => {
+test("whitespace lead is off by default and never added to a nonstream reply", async (t) => {
   const { dir, launcher } = fakeLaunch({ prompts: [{ thinking: ["pondering"], text: ["answer"] }] })
   process.env.CODEBUDDY_PATH = launcher
   const oldLead = process.env.CODEBUDDY_BRIDGE_THINKING_LEAD
+  process.env.CODEBUDDY_BRIDGE_THINKING_LEAD = "1"
   const { CodeBuddyCliPlugin } = await import("../index.mjs")
   const hooks = await CodeBuddyCliPlugin()
   t.after(async () => {
@@ -242,11 +285,11 @@ test("whitespace lead is optional and never added to a nonstream reply", async (
   })
   const body = { model: "codebuddy-cli/hy3", max_tokens: 100,
     thinking: { type: "enabled", budget_tokens: 1024 }, messages: [{ role: "user", content: "hi" }] }
-  process.env.CODEBUDDY_BRIDGE_THINKING_LEAD = "0"
+  delete process.env.CODEBUDDY_BRIDGE_THINKING_LEAD
   const first = await ask(hooks, { ...body, stream: true })
   assert.equal(first.status, 200)
   assert.deepEqual(blocksOf(first.events).map((block) => block.type), ["thinking", "text"])
-  delete process.env.CODEBUDDY_BRIDGE_THINKING_LEAD
+  process.env.CODEBUDDY_BRIDGE_THINKING_LEAD = "1"
   const loader = await hooks.auth.loader()
   const response = await loader.fetch("codebuddy-cli://local/v1/messages", {
     method: "POST", body: JSON.stringify({ ...body, stream: false }),
@@ -372,7 +415,7 @@ test("a client tool becomes tool_use, and its result is delivered to the model",
   const thinking = { type: "enabled", budget_tokens: 1024 }
   const first = await ask(hooks, { model: "codebuddy-cli/hy3", max_tokens: 200, stream: true, thinking, tools: [tool], messages })
   assert.equal(first.status, 200)
-  assert.equal(blocksOf(first.events).find((block) => block.type === "text").text, " ")
+  assert.equal(blocksOf(first.events).find((block) => block.type === "text").text, "let me check")
   assert.equal(stopOf(first.events), "tool_use", "a tool call must end the response")
 
   const toolUse = blocksOf(first.events).find((block) => block.type === "tool_use")

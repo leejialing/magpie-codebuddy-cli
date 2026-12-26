@@ -59,6 +59,12 @@ go test ./internal/gateway -run '^TestCodeBuddyWhitespaceReleasesFreshThinkingHo
 
 此方式让首个思考之后的响应立即对客户端可见，因此网关不能再将已可见的这次尝试完整藏起来后无痕重试，后续拒答或错误可能按已开始的流处理。正常账号选择和首个思考之前的错误处理不变。该措施没有修改 Magpie 程序，也没有增加模型预热请求。
 
+## 2026-12-27：Codex 上的拆分问题与默认关闭
+
+在 Magpie 0.1.7656、Codex 请求经 `group/deepseek`/`codebuddy-cli/deepseek-v4.1-flash` 时，插件发出的思考片段、单空格正文块和后续思考被网关转换成：只有首个片段的 reasoning 项、一条内容为单个空格的 commentary assistant 消息、以及包含剩余全部思考的第二个 reasoning 项（新插件先发思考再发空格，旧顺序则是空格消息在前）。实测 Codex CLI 的 `--json` 事件同样出现两条 `reasoning` 与夹在中间的空白 `agent_message`。
+
+源码核对显示，Magpie 0.1.7656 的 `streamEvent` 把空白 `text_delta` 识别为 `eventBlank`，`holdWriter.scan` 仅设置 `spoke` 后继续等待，不再像 0.1.3492 那样立即 `flow()`；因此空格块在当前版本既不能放行思考缓冲，又会在 Codex/Responses 转换中打断思考流。插件现默认不发送空格块，仅保留 `CODEBUDDY_BRIDGE_THINKING_LEAD=1` 供旧版 Magpie 选用。Codex 侧流式思考是否实时显示仍取决于 Magpie 自身的信任/缓冲策略（DeepSeek 在未受信任时仍可能等待正文开始）。
+
 ## 复用诊断工具
 
 从仓库根目录运行，默认不记录正文或凭据：

@@ -928,17 +928,20 @@ function anthropicStream(session, turn, body, msgId, signal) {
             // the thinking channel. It must never go out as the answer: that mixes
             // reasoning into the reply, which is what this bridge used to do.
             if (body.thinking?.type === "disabled") continue
-            // Magpie holds untrusted reasoning until ordinary content begins.
-            // Only after a real thought arrives, emit one whitespace text block
-            // to release that hold. Empty text/pings do not release it. Keep
-            // nonstream responses and already-started answers unchanged.
+            // Older Magpie (0.1.3492) held untrusted reasoning until ordinary
+            // content began and released that hold on a whitespace text block.
+            // Current Magpie (0.1.7656) classifies a whitespace delta as blank
+            // (eventBlank) and keeps holding, while a Responses/Codex client
+            // turns the text block into an empty assistant message that closes
+            // the open reasoning item and splits one thought stream in two.
+            // The lead is therefore opt-in for old Magpie only.
             //
-            // The thought chunk goes out before the lead: clients that keep a
-            // single text part per message attach the later answer to whichever
-            // text part opened first, so a lead sent ahead of this thought would
-            // render the answer above it.
+            // When enabled, the thought chunk goes out before the lead: clients
+            // that keep a single text part per message attach the later answer
+            // to whichever text part opened first, so a lead sent ahead of this
+            // thought would render the answer above it.
             if (event.text && !open && content.length === 0 && body.stream !== false &&
-                process.env.CODEBUDDY_BRIDGE_THINKING_LEAD !== "0") {
+                process.env.CODEBUDDY_BRIDGE_THINKING_LEAD === "1") {
               emitDelta("thinking", event.text)
               emitDelta("text", STREAM_THINKING_LEAD)
               closeBlock() // keep the lead out of the answer block

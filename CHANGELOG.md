@@ -2,6 +2,7 @@
 
 ## 未发布
 
+- 默认关闭单空格正文兼容措施（`CODEBUDDY_BRIDGE_THINKING_LEAD` 改为设 `1` 才开启）。新版 Magpie 已把空白正文归为 `eventBlank`，不再因此放行思考缓冲；而在 Codex/Responses 路径下，这个空格块会被转换成一条空白 assistant 消息，关闭当前 reasoning 项，把一次连续思考拆成两个 reasoning 项。旧版 Magpie 仍可按需开启。
 - 宿主被强制终止后遗留的 `codebuddy --acp` 子进程会被彻底回收：除 `PPID=1` 外，也识别 Linux 上被 `systemd --user` 收养的孤儿；读取进程表时固定输出宽度（`ps -ww`），不受 `COLUMNS` 或窗口宽度影响。
 - CLI 会话的工作目录改为可指定：请求指定的目录优先，其次环境变量 `CODEBUDDY_BRIDGE_CWD`，最后才是插件宿主的 `process.cwd()`。原生 Bash、Read、Edit、Write 因此能在客户端项目目录里执行，不必依赖宿主从哪里启动。目录必须是已存在的绝对路径，否则请求直接失败（请求来源 400，环境变量错误 500）；目录参与会话身份，换目录开新进程。
 - OpenAI chat 入口也能指定 CLI 会话的工作目录：`x-magpie-work-dir` 请求头作为 `metadata.cwd` 之后的来源（`decodeURIComponent` 后校验），两者同时存在且不一致时 `metadata.cwd` 赢。来源不可用时仍直接失败，错误信息点名来源。
