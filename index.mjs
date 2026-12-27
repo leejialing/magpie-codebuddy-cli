@@ -856,7 +856,9 @@ export function builtinToolAnnouncer() {
     const prior = seen.get(id) ?? {}
     const merged = {
       toolName: toolName || prior.toolName || "",
-      title: title || prior.title || "",
+      // Terminal tool_call_update notifications omit `title`; ignore the
+      // placeholder fallback so a later status update does not clobber it.
+      title: (title && title !== "CodeBuddy tool" ? title : "") || prior.title || "",
       input: Object.keys(input).length ? input : prior.input ?? {},
     }
     seen.set(id, merged)
