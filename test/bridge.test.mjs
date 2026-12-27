@@ -11,12 +11,18 @@ import { join } from "node:path"
 import { startFakeAcp, AcpClient, waitFor, sseParse, readRecord } from "./testkit.mjs"
 
 const oldCatalogCache = process.env.CODEBUDDY_BRIDGE_CATALOG_CACHE
+const oldBuiltinTools = process.env.CODEBUDDY_BRIDGE_BUILTIN_TOOLS
 before(() => {
   process.env.CODEBUDDY_BRIDGE_CATALOG_CACHE = "0"
+  // Tests assert the default (annotations on) regardless of the shell or
+  // launchd environment running `npm test`; opt-out tests set it explicitly.
+  delete process.env.CODEBUDDY_BRIDGE_BUILTIN_TOOLS
 })
 after(() => {
   if (oldCatalogCache === undefined) delete process.env.CODEBUDDY_BRIDGE_CATALOG_CACHE
   else process.env.CODEBUDDY_BRIDGE_CATALOG_CACHE = oldCatalogCache
+  if (oldBuiltinTools === undefined) delete process.env.CODEBUDDY_BRIDGE_BUILTIN_TOOLS
+  else process.env.CODEBUDDY_BRIDGE_BUILTIN_TOOLS = oldBuiltinTools
 })
 
 // The plugin discovers the CLI through platform.mjs; pointing it at a script we
