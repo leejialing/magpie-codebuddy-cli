@@ -1101,3 +1101,53 @@ test("builtin tool annotations also reach non-streaming requests and honor CODEB
   assert.ok(!silentText.includes("[工具]"), silentText)
   assert.match(silentText, /second/)
 })
+
+test("builtin tool annotations keep the initial title on terminal updates and merge streaming arguments", async (t) => {
+  const { dir, launcher } = fakeLaunch({
+    prompts: [{
+      text: ["Done."],
+      tools: [
+        {
+          id: "merge-args-1",
+          toolName: "Bash",
+          name: "`echo hi`",
+          status: "completed",
+          omitTerminalTitle: true,
+          terminalKind: "execute",
+          rawInput: { command: "echo" },
+          argumentUpdates: [{ description: "say hi" }],
+          terminalRawInput: { timeout: 1000 },
+          rawOutput: "hi",
+        },
+        {
+          id: "complete-args-1",
+          toolName: "Read",
+          name: "Read /tmp/a",
+          status: "completed",
+          rawInput: { file_path: "/tmp/a", offset: 1 },
+          terminalRawInput: { file_path: "/tmp/b" },
+          argsComplete: true,
+          rawOutput: "alpha",
+        },
+      ],
+    }],
+  })
+  const oldPath = process.env.CODEBUDDY_PATH
+  process.env.CODEBUDDY_PATH = launcher
+  const { CodeBuddyCliPlugin } = await import(`../index.mjs?builtin-args=${Date.now()}`)
+  const hooks = await CodeBuddyCliPlugin()
+  t.after(async () => {
+    await hooks.dispose()
+    if (oldPath === undefined) delete process.env.CODEBUDDY_PATH
+    else process.env.CODEBUDDY_PATH = oldPath
+    rmSync(dir, { recursive: true, force: true })
+  })
+
+  const response = await ask(hooks, { model: "codebuddy-cli/hy3", stream: true, messages: [{ role: "user", content: "run it" }] })
+  assert.equal(response.status, 200, response.text)
+  const blocks = blocksOf(response.events)
+  const text = blocks.filter((block) => block.type === "text").map((block) => block.text).join("")
+  assert.match(text, /\[工具\] Bash \(`echo hi`\): \{"command":"echo","description":"say hi","timeout":1000\} → 完成\nhi/)
+  assert.match(text, /\[工具\] Read \(Read \/tmp\/a\): \{"file_path":"\/tmp\/b"\} → 完成\nalpha/)
+  assert.ok(!text.includes("Bash (execute)"), text)
+})

@@ -390,7 +390,9 @@ export class CodeBuddySession {
       if (!id) return
       const status = text(update.status)
       const meta = isObject(update._meta) ? update._meta : {}
-      const name = text(update.title) || text(update.kind) || "CodeBuddy tool"
+      // Terminal tool_call_update notifications omit `title`; only the initial
+      // tool_call may fall back to `kind` to keep a usable name.
+      const name = text(update.title) || (kind === "tool_call" ? text(update.kind) : "") || "CodeBuddy tool"
       this.push({
         type: "builtin-tool",
         id,

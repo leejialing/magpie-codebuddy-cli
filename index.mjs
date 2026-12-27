@@ -854,12 +854,19 @@ export function builtinToolAnnouncer() {
     const toolName = String(delegatedName || event.toolName || "").trim()
     const title = String(event.name ?? "").trim()
     const prior = seen.get(id) ?? {}
+    const priorInput = prior.input && typeof prior.input === "object" && !Array.isArray(prior.input)
+      ? prior.input
+      : {}
     const merged = {
       toolName: toolName || prior.toolName || "",
       // Terminal tool_call_update notifications omit `title`; ignore the
       // placeholder fallback so a later status update does not clobber it.
       title: (title && title !== "CodeBuddy tool" ? title : "") || prior.title || "",
-      input: Object.keys(input).length ? input : prior.input ?? {},
+      // Streaming argument updates may carry only part of the arguments; merge
+      // them unless the CLI marked the incoming object as the complete set.
+      input: Object.keys(input).length
+        ? (event.argsComplete ? input : { ...priorInput, ...input })
+        : prior.input ?? {},
     }
     seen.set(id, merged)
 

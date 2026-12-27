@@ -595,15 +595,19 @@ function emitTool(sessionId, tool) {
   }
 
   if (startStatus !== finalStatus) {
+    const terminalInput = t.terminalRawInput ?? t.rawInput
     emitUpdate(sessionId, {
       sessionUpdate: 'tool_call_update',
       toolCallId,
       status: finalStatus,
-      title: t.name ?? t.title ?? 'Bash',
-      ...(isObject(t.rawInput) ? { rawInput: t.rawInput } : {}),
+      ...(t.omitTerminalTitle ? {} : { title: t.name ?? t.title ?? 'Bash' }),
+      ...(t.terminalKind ? { kind: t.terminalKind } : {}),
+      ...(isObject(terminalInput) ? { rawInput: terminalInput } : {}),
       rawOutput: t.rawOutput === undefined ? '' : t.rawOutput,
       ...(t.content ? { content: t.content } : {}),
-      _meta: meta,
+      _meta: t.argsComplete
+        ? { ...meta, 'codebuddy.ai/toolArgumentsComplete': true }
+        : meta,
     })
   }
 }
