@@ -507,6 +507,7 @@ function toolIntent(name) {
 const CLIENT_INTENT_ALIASES = new Map([
   ["shell", ["bash"]],
   ["execcommand", ["bash"]],
+  ["terminal", ["bash"]],
   ["applypatch", ["edit", "write", "multiedit"]],
 ])
 
@@ -843,10 +844,14 @@ function clipOutput(value, limit) {
  *
  * Set CODEBUDDY_BRIDGE_BUILTIN_TOOLS=0 to turn these annotations off.
  */
-export function builtinToolAnnouncer() {
+export function builtinToolAnnouncer(suppressByCaller = false) {
   const seen = new Map()
   return (event) => {
-    if (process.env.CODEBUDDY_BRIDGE_BUILTIN_TOOLS === "0") return ""
+    if (process.env.CODEBUDDY_BRIDGE_BUILTIN_TOOLS !== undefined) {
+      if (process.env.CODEBUDDY_BRIDGE_BUILTIN_TOOLS === "0") return ""
+    } else if (suppressByCaller) {
+      return ""
+    }
     const id = String(event?.id ?? "")
     if (!id) return ""
     const input = event.input && typeof event.input === "object" ? event.input : {}
@@ -922,11 +927,25 @@ export function builtinToolAnnouncer() {
  * when the prompt finished. A tool call does not finish the turn: the same
  * session keeps its prompt request open, and the next HTTP request continues it.
  */
-function anthropicStream(session, turn, body, msgId, signal) {
+const DEFAULT_BUILTIN_TOOL_QUIET_CALLERS = "hermes"
+
+function callerSuppressesBuiltinTools(headers) {
+  const raw = headerValue(headers, "x-magpie-caller-agent")
+  const agent = raw ? String(raw).toLowerCase() : ""
+  if (!agent) return false
+  const list = String(process.env.CODEBUDDY_BRIDGE_BUILTIN_TOOLS_QUIET ?? DEFAULT_BUILTIN_TOOL_QUIET_CALLERS)
+    .split(",")
+    .map((item) => item.trim().toLowerCase())
+    .filter(Boolean)
+  return list.includes(agent)
+}
+
+function anthropicStream(session, turn, body, msgId, signal, headers) {
   turn.streaming = true
   const encoder = new TextEncoder()
   const content = []
-  const builtinTools = builtinToolAnnouncer()
+  const builtinToolSuppressedCaller = callerSuppressesBuiltinTools(headers)
+  const builtinTools = builtinToolAnnouncer(builtinToolSuppressedCaller)
   let blockIndex = 0
   let open = null
   let finished = false
@@ -1519,7 +1538,7 @@ async function handleMessages(body, signal, bridge, authToken, headers) {
     if (!ok) return jsonError(409, "this tool result does not match the active CodeBuddy turn")
     live.busy = true
     live.history = [...history, lastMessage]
-    return new Response(anthropicStream(live, live.turn, normalized, msgId, signal), {
+    return new Response(anthropicStream(live, live.turn, normalized, msgId, signal, headers), {
       status: 200,
       headers: { "Content-Type": "text/event-stream", "Cache-Control": "no-cache", Connection: "keep-alive" },
     })
@@ -1673,7 +1692,7 @@ async function handleMessages(body, signal, bridge, authToken, headers) {
     throw error
   }
 
-  return new Response(anthropicStream(session, session.turn, normalized, msgId, signal), {
+  return new Response(anthropicStream(session, session.turn, normalized, msgId, signal, headers), {
     status: 200,
     headers: { "Content-Type": "text/event-stream", "Cache-Control": "no-cache", Connection: "keep-alive" },
   })

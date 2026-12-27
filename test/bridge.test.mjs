@@ -12,17 +12,21 @@ import { startFakeAcp, AcpClient, waitFor, sseParse, readRecord } from "./testki
 
 const oldCatalogCache = process.env.CODEBUDDY_BRIDGE_CATALOG_CACHE
 const oldBuiltinTools = process.env.CODEBUDDY_BRIDGE_BUILTIN_TOOLS
+const oldBuiltinQuiet = process.env.CODEBUDDY_BRIDGE_BUILTIN_TOOLS_QUIET
 before(() => {
   process.env.CODEBUDDY_BRIDGE_CATALOG_CACHE = "0"
   // Tests assert the default (annotations on) regardless of the shell or
   // launchd environment running `npm test`; opt-out tests set it explicitly.
   delete process.env.CODEBUDDY_BRIDGE_BUILTIN_TOOLS
+  delete process.env.CODEBUDDY_BRIDGE_BUILTIN_TOOLS_QUIET
 })
 after(() => {
   if (oldCatalogCache === undefined) delete process.env.CODEBUDDY_BRIDGE_CATALOG_CACHE
   else process.env.CODEBUDDY_BRIDGE_CATALOG_CACHE = oldCatalogCache
   if (oldBuiltinTools === undefined) delete process.env.CODEBUDDY_BRIDGE_BUILTIN_TOOLS
   else process.env.CODEBUDDY_BRIDGE_BUILTIN_TOOLS = oldBuiltinTools
+  if (oldBuiltinQuiet === undefined) delete process.env.CODEBUDDY_BRIDGE_BUILTIN_TOOLS_QUIET
+  else process.env.CODEBUDDY_BRIDGE_BUILTIN_TOOLS_QUIET = oldBuiltinQuiet
 })
 
 // The plugin discovers the CLI through platform.mjs; pointing it at a script we
@@ -60,11 +64,11 @@ const parseEvents = (text) =>
     .filter(Boolean)
 
 // Drive one Anthropic request through the plugin's loader.
-async function ask(hooks, body) {
+async function ask(hooks, body, headers = {}) {
   const loader = await hooks.auth.loader()
   const response = await loader.fetch("codebuddy-cli://local/v1/messages", {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
+    headers: { "Content-Type": "application/json", ...headers },
     body: JSON.stringify(body),
   })
   const text = await response.text()
@@ -1156,4 +1160,34 @@ test("builtin tool annotations keep the initial title on terminal updates and me
   assert.match(text, /\[工具\] Bash \(`echo hi`\): \{"command":"echo","description":"say hi","timeout":1000\} → 完成\nhi/)
   assert.match(text, /\[工具\] Read \(Read \/tmp\/a\): \{"file_path":"\/tmp\/b"\} → 完成\nalpha/)
   assert.ok(!text.includes("Bash (execute)"), text)
+})
+
+test("Hermes caller gets host tool annotations suppressed by default without hiding them from other callers", async (t) => {
+  const { dir, launcher } = fakeLaunch({
+    prompts: [0, 1, 2].map(() => ({
+      text: ["done"],
+      tools: [{ id: `h-${Math.random()}`, toolName: "Bash", name: "`echo hi`", status: "completed", rawInput: { command: "echo hi" }, rawOutput: "hi" }],
+    })),
+  })
+  const oldPath = process.env.CODEBUDDY_PATH
+  process.env.CODEBUDDY_PATH = launcher
+  const { CodeBuddyCliPlugin } = await import(`../index.mjs?caller-quiet=${Date.now()}`)
+  const hooks = await CodeBuddyCliPlugin()
+  t.after(async () => {
+    await hooks.dispose()
+    if (oldPath === undefined) delete process.env.CODEBUDDY_PATH
+    else process.env.CODEBUDDY_PATH = oldPath
+    rmSync(dir, { recursive: true, force: true })
+  })
+  const textOf = (response) => blocksOf(response.events).filter((b) => b.type === "text").map((b) => b.text).join("")
+
+  const hermes = await ask(hooks, { model: "codebuddy-cli/hy3", stream: true, messages: [{ role: "user", content: "one" }] }, { "X-Magpie-Caller-Agent": "hermes" })
+  assert.ok(!textOf(hermes).includes("[工具]"), textOf(hermes))
+
+  const codex = await ask(hooks, { model: "codebuddy-cli/hy3", stream: true, messages: [{ role: "user", content: "two" }] }, { "X-Magpie-Caller-Agent": "codex" })
+  assert.match(textOf(codex), /\[工具\] Bash/)
+
+  process.env.CODEBUDDY_BRIDGE_BUILTIN_TOOLS = "1"
+  const forced = await ask(hooks, { model: "codebuddy-cli/hy3", stream: true, messages: [{ role: "user", content: "three" }] }, { "X-Magpie-Caller-Agent": "hermes" })
+  assert.match(textOf(forced), /\[工具\] Bash/)
 })

@@ -2,6 +2,7 @@
 
 ## 未发布
 
+- 按调用方默认关闭宿主原生工具注释，并补齐 Hermes Agent 工具接管：默认对 `X-Magpie-Caller-Agent: hermes` 的请求不输出 `[工具]` 正文注释（避免工具日志混进 Hermes 正文；`CODEBUDDY_BRIDGE_BUILTIN_TOOLS` 显式设置 `0`/`1` 优先级最高，可用 `CODEBUDDY_BRIDGE_BUILTIN_TOOLS_QUIET` 自定义静默名单）。同时识别 Hermes 的命令工具 `terminal` 作为 Bash（并代管命令可承载的 Read、Glob、Grep、WebFetch），让 Hermes 的命令与文件读取走客户端 `tool_use` 而不是在插件宿主内静默执行。
 - 宿主原生工具注释的细节修正（`202cc13`）：终态 `tool_call_update` 缺 `title` 但带 `kind`（如 `execute`）时不再用 `kind` 覆盖初始标题；流式参数增量合并进已有 `input`，仅在收到 `codebuddy.ai/toolArgumentsComplete: true` 时整体替换。
 - 宿主上执行的 CodeBuddy 原生工具（`builtin-tool`）不再静默丢弃：按 `toolCallId` 聚合流式参数增量，在工具真正执行结束（`completed` / `failed`）时以简洁正文注释输出工具名、参数与截断结果，Claude、Codex 等客户端无需承担二次执行即可看到过程。不使用 `tool_use`（会导致客户端重复执行）或 `server_tool_use`（会被 Magpie 内部转换过滤），跳过客户端桥接 MCP 调用、`ToolSearch` 以及被接管钩子拒绝的调用；可用 `CODEBUDDY_BRIDGE_BUILTIN_TOOLS=0` 关闭。
 - 修复原生工具接管钩子把客户端工具一并拦截的死循环：CodeBuddy 的 PreToolUse `matcher` 按未锚定正则匹配工具名，原先写 `Read`/`Bash` 会连 `mcp__client-tools__Read`、`mcp__client-tools__Bash` 一起拒绝，导致模型按提示改用客户端工具后再次被拒、反复重试并异常输出。现改为精确全名匹配 `^Read$`、`^Bash$` 等，只拦原生工具，放行桥接客户端工具。

@@ -586,6 +586,16 @@ test("apply_patch shadows editors without a shell tool", () => {
   ])
 })
 
+test("Hermes terminal tool takes over Bash and command-backed file tools, but Python execute_code does not", () => {
+  assert.deepEqual(nativeToolShadow([{ name: "terminal" }, { name: "execute_code" }, { name: "web_extract" }]), [
+    { native: "Read", client: "terminal" },
+    { native: "Bash", client: "terminal" },
+    { native: "Glob", client: "terminal" },
+    { native: "Grep", client: "terminal" },
+    { native: "WebFetch", client: "terminal" },
+  ])
+})
+
 test("the hook blocks the native tool and names the client one", () => {
   const settings = JSON.parse(nativeToolSettings([{ native: "Read", client: "read_file" }]))
   const hook = settings.hooks.PreToolUse[0]
