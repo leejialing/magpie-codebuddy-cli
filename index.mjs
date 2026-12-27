@@ -779,6 +779,133 @@ function sseEvent(event, data) {
   return `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`
 }
 
+// Host-side CodeBuddy tools (tools the CLI runs itself rather than handing to
+// the client) emit `builtin-tool` events. They are surfaced as plain text
+// annotations instead of `tool_use` blocks: a client that receives `tool_use`
+// tries to execute it again (or reports it as interrupted), and `server_tool_use`
+// is filtered out by Magpie's Anthropic IR conversion. Plain text reaches every
+// client protocol unchanged and never triggers a second execution.
+const BUILTIN_TOOL_SKIP_NAMES = new Set(["DeferExecuteTool", "ToolSearch", "ToolSearchDeferred"])
+const BUILTIN_TOOL_INPUT_CLIP = 400
+const BUILTIN_TOOL_OUTPUT_CLIP = 1200
+
+function builtinOutputText(value) {
+  if (value === undefined || value === null) return ""
+  if (typeof value === "string") return value
+  if (Array.isArray(value)) return value.map(builtinOutputText).filter(Boolean).join("\n")
+  if (typeof value === "object") {
+    for (const key of ["output", "stdout", "content", "result", "text"]) {
+      if (typeof value[key] === "string") return value[key]
+    }
+    try {
+      return JSON.stringify(value)
+    } catch {
+      return String(value)
+    }
+  }
+  return String(value)
+}
+
+function builtinContentText(content) {
+  if (!Array.isArray(content)) return ""
+  const parts = []
+  for (const item of content) {
+    const inner = item?.type === "content" ? item.content : item
+    if (inner?.type === "text" && typeof inner.text === "string") parts.push(inner.text)
+  }
+  return parts.join("\n")
+}
+
+function clipOneLine(value, limit) {
+  const collapsed = String(value ?? "").replace(/\s+/g, " ").trim()
+  if (collapsed.length <= limit) return collapsed
+  return `${collapsed.slice(0, limit)}…`
+}
+
+function clipOutput(value, limit) {
+  const string = String(value ?? "").replace(/\r\n/g, "\n").trim()
+  if (string.length <= limit) return string
+  return `${string.slice(0, limit)}\n[... ${string.length - limit} characters omitted ...]`
+}
+
+/**
+ * Track CodeBuddy's `builtin-tool` notifications per toolCallId and return a
+ * short text annotation when a host-executed tool finishes.
+ *
+ * CodeBuddy emits many streaming argument updates before `pending` (arguments
+ * complete) and one terminal update (`completed` / `failed`). Only terminal
+ * updates of tools the CLI actually executed are reported:
+ * - calls bridged to the client (mcp__client-tools__*, DeferExecuteTool, mcp:*)
+ *   already emit a real `tool_use` block and would otherwise be shown twice;
+ * - native calls refused by our PreToolUse shadowing hook (or by permission
+ *   policy) never ran and would be misleading to show as executed commands;
+ * - ToolSearch is CodeBuddy's internal MCP tool lookup, pure noise here.
+ *
+ * Set CODEBUDDY_BRIDGE_BUILTIN_TOOLS=0 to turn these annotations off.
+ */
+export function builtinToolAnnouncer() {
+  const seen = new Map()
+  return (event) => {
+    if (process.env.CODEBUDDY_BRIDGE_BUILTIN_TOOLS === "0") return ""
+    const id = String(event?.id ?? "")
+    if (!id) return ""
+    const input = event.input && typeof event.input === "object" ? event.input : {}
+    const delegatedName = event.toolName === "DeferExecuteTool" ? String(event.input?.toolName ?? "") : ""
+    const toolName = String(delegatedName || event.toolName || "").trim()
+    const title = String(event.name ?? "").trim()
+    const prior = seen.get(id) ?? {}
+    const merged = {
+      toolName: toolName || prior.toolName || "",
+      title: title || prior.title || "",
+      input: Object.keys(input).length ? input : prior.input ?? {},
+    }
+    seen.set(id, merged)
+
+    const effectiveName = merged.toolName || merged.title
+    if (
+      BUILTIN_TOOL_SKIP_NAMES.has(merged.toolName) ||
+      effectiveName.startsWith(BRIDGE_MCP_PREFIX) ||
+      merged.title.startsWith(BRIDGE_MCP_PREFIX) ||
+      merged.title.startsWith("mcp:")
+    ) return ""
+
+    const status = String(event.status ?? "").toLowerCase()
+    if (status === "in_progress" || status === "pending" || !status) return ""
+    if (status === "cancelled" || status === "canceled" || status === "rejected") {
+      seen.delete(id)
+      return ""
+    }
+    if (seen.has(`done:${id}`)) return ""
+    seen.set(`done:${id}`, true)
+
+    const outputText = builtinOutputText(event.output) || builtinContentText(event.content)
+    if (
+      outputText.includes("is not available in this session: the client provides its own tools") ||
+      (status === "failed" && /^Error: PreToolUse:.*hook blocked this tool call:/m.test(outputText))
+    ) {
+      return ""
+    }
+    if (status === "failed" && /Permission denied for tool/i.test(outputText)) return ""
+
+    const label = merged.toolName && merged.toolName !== merged.title
+      ? `${merged.toolName} (${clipOneLine(merged.title, 120)})`
+      : merged.toolName || merged.title || "CodeBuddy tool"
+    const inputText = Object.keys(merged.input).length
+      ? JSON.stringify(merged.input)
+      : typeof event.input === "string" ? event.input : ""
+    let line = `\n[工具] ${label}`
+    if (inputText) line += `: ${clipOneLine(inputText, BUILTIN_TOOL_INPUT_CLIP)}`
+    if (status === "failed") {
+      line += ` → 失败: ${clipOutput(outputText, 400) || "error"}\n`
+    } else {
+      line += " → 完成\n"
+      const output = clipOutput(outputText, BUILTIN_TOOL_OUTPUT_CLIP)
+      if (output) line += `${output}\n`
+    }
+    return `${line}\n`
+  }
+}
+
 /**
  * One Anthropic streaming response for one turn.
  *
@@ -790,6 +917,7 @@ function anthropicStream(session, turn, body, msgId, signal) {
   turn.streaming = true
   const encoder = new TextEncoder()
   const content = []
+  const builtinTools = builtinToolAnnouncer()
   let blockIndex = 0
   let open = null
   let finished = false
@@ -974,7 +1102,11 @@ function anthropicStream(session, turn, body, msgId, signal) {
             continue
           }
           if (event.type === "usage") continue
-          if (event.type === "builtin-tool") continue
+          if (event.type === "builtin-tool") {
+            const text = builtinTools ? builtinTools(event) : ""
+            if (text) emitDelta("text", text)
+            continue
+          }
           if (event.type === "tool-call") {
             const call = event.call
             if (call.clientSeen) continue

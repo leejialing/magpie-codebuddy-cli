@@ -569,8 +569,10 @@ async function requestPermission(sessionId, permission) {
 function emitTool(sessionId, tool) {
   const t = isObject(tool) ? tool : {}
   const toolCallId = t.id ?? t.toolCallId ?? `call_${++state.toolSeq}`
+  const toolName = t.toolName ?? t.name ?? 'Bash'
   const finalStatus = typeof t.status === 'string' ? t.status : 'completed'
   const startStatus = finalStatus === 'pending' || finalStatus === 'in_progress' ? finalStatus : 'in_progress'
+  const meta = { 'codebuddy.ai/toolName': toolName }
 
   emitUpdate(sessionId, {
     sessionUpdate: 'tool_call',
@@ -579,14 +581,29 @@ function emitTool(sessionId, tool) {
     kind: t.kind ?? 'execute',
     status: startStatus,
     rawInput: isObject(t.rawInput) ? t.rawInput : {},
+    _meta: meta,
   })
+
+  for (const partial of Array.isArray(t.argumentUpdates) ? t.argumentUpdates : []) {
+    emitUpdate(sessionId, {
+      sessionUpdate: 'tool_call_update',
+      toolCallId,
+      status: 'in_progress',
+      rawInput: partial,
+      _meta: meta,
+    })
+  }
 
   if (startStatus !== finalStatus) {
     emitUpdate(sessionId, {
       sessionUpdate: 'tool_call_update',
       toolCallId,
       status: finalStatus,
+      title: t.name ?? t.title ?? 'Bash',
+      ...(isObject(t.rawInput) ? { rawInput: t.rawInput } : {}),
       rawOutput: t.rawOutput === undefined ? '' : t.rawOutput,
+      ...(t.content ? { content: t.content } : {}),
+      _meta: meta,
     })
   }
 }

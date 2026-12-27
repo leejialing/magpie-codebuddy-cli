@@ -389,14 +389,18 @@ export class CodeBuddySession {
       const id = text(update.toolCallId)
       if (!id) return
       const status = text(update.status)
+      const meta = isObject(update._meta) ? update._meta : {}
       const name = text(update.title) || text(update.kind) || "CodeBuddy tool"
       this.push({
         type: "builtin-tool",
         id,
         name,
         status,
+        toolName: text(meta["codebuddy.ai/toolName"]) || undefined,
+        argsComplete: meta["codebuddy.ai/toolArgumentsComplete"] === true,
         input: Object.hasOwn(update, "rawInput") ? update.rawInput : undefined,
         output: Object.hasOwn(update, "rawOutput") ? update.rawOutput : undefined,
+        content: Array.isArray(update.content) ? update.content : undefined,
       })
       return
     }

@@ -967,3 +967,137 @@ test("parallel account catalog refreshes share the configured process cap", asyn
     hooks.provider.models(undefined, { auth: { access } })))
   assert.equal(readRecord(record).filter((row) => row.type === "session-opened").length, 1)
 })
+
+test("host-side builtin tools are shown once as text while bridged and hook-refused calls stay hidden", async (t) => {
+  const { dir, launcher } = fakeLaunch({
+    prompts: [{
+      text: ["Done."],
+      tools: [
+        {
+          id: "native-bash-1",
+          toolName: "Bash",
+          name: "`echo hi`",
+          status: "completed",
+          rawInput: { command: "echo hi" },
+          argumentUpdates: [{ command: "echo" }],
+          rawOutput: { type: "text", text: "Stdout: hi\nExit Code: 0" },
+        },
+        {
+          id: "hook-refused-1",
+          toolName: "Read",
+          name: "Read",
+          status: "failed",
+          rawInput: { file_path: "/tmp/x" },
+          rawOutput: { type: "text", text: "Error: PreToolUse:Read hook blocked this tool call: Read is not available in this session: the client provides its own tools. Use mcp__client-tools__exec_command instead." },
+          content: [{ type: "content", content: { type: "text", text: "Error: PreToolUse:Read hook blocked this tool call: Read is not available in this session: the client provides its own tools." } }],
+        },
+        {
+          id: "defer-1",
+          toolName: "DeferExecuteTool",
+          name: "DeferExecuteTool",
+          status: "completed",
+          rawInput: { toolName: "mcp__client-tools__exec_command", params: { command: "ls" } },
+          rawOutput: "ls output",
+        },
+        {
+          id: "mcp-title-1",
+          name: "mcp:client-tools:exec_command",
+          status: "completed",
+          rawInput: { command: "ls" },
+          rawOutput: "ls output",
+        },
+        {
+          id: "toolsearch-1",
+          toolName: "ToolSearch",
+          name: "ToolSearch",
+          status: "completed",
+          rawInput: { queries: ["Bash"] },
+          rawOutput: "Found 1 tool",
+        },
+      ],
+    }],
+  })
+  const oldPath = process.env.CODEBUDDY_PATH
+  process.env.CODEBUDDY_PATH = launcher
+  const { CodeBuddyCliPlugin } = await import(`../index.mjs?builtin-tools=${Date.now()}`)
+  const hooks = await CodeBuddyCliPlugin()
+  t.after(async () => {
+    await hooks.dispose()
+    if (oldPath === undefined) delete process.env.CODEBUDDY_PATH
+    else process.env.CODEBUDDY_PATH = oldPath
+    rmSync(dir, { recursive: true, force: true })
+  })
+
+  const response = await ask(hooks, { model: "codebuddy-cli/hy3", stream: true, messages: [{ role: "user", content: "run it" }] })
+  assert.equal(response.status, 200, response.text)
+  const blocks = blocksOf(response.events)
+  assert.ok(!blocks.some((block) => block.type === "tool_use"), "host-side tools must never be emitted as tool_use")
+  const text = blocks.filter((block) => block.type === "text").map((block) => block.text).join("")
+  assert.match(text, /\[工具\] Bash \(`echo hi`\): \{"command":"echo hi"\} → 完成\nStdout: hi/)
+  assert.match(text, /Done\./)
+  assert.equal((text.match(/\[工具\]/g) || []).length, 1, "streaming input updates must be aggregated into one annotation")
+  assert.ok(!text.includes("hook-refused"), text)
+  assert.ok(!text.includes("ToolSearch"), text)
+  assert.ok(!text.includes("DeferExecuteTool"), text)
+  assert.ok(!text.includes("mcp:client-tools"), text)
+})
+
+test("builtin tool annotations also reach non-streaming requests and honor CODEBUDDY_BRIDGE_BUILTIN_TOOLS=0", async (t) => {
+  const { dir, launcher } = fakeLaunch({
+    prompts: [
+      {
+        text: ["first"],
+        tools: [{ id: "nb-1", toolName: "Read", name: "Read /tmp/a", status: "completed", rawInput: { file_path: "/tmp/a" }, rawOutput: "alpha" }],
+      },
+      {
+        text: ["second"],
+        tools: [{ id: "nb-2", toolName: "Read", name: "Read /tmp/b", status: "completed", rawInput: { file_path: "/tmp/b" }, rawOutput: "beta" }],
+      },
+    ],
+  })
+  const oldPath = process.env.CODEBUDDY_PATH
+  const oldFlag = process.env.CODEBUDDY_BRIDGE_BUILTIN_TOOLS
+  process.env.CODEBUDDY_PATH = launcher
+  const { CodeBuddyCliPlugin } = await import(`../index.mjs?builtin-nonstream=${Date.now()}`)
+  const hooks = await CodeBuddyCliPlugin()
+  t.after(async () => {
+    await hooks.dispose()
+    if (oldPath === undefined) delete process.env.CODEBUDDY_PATH
+    else process.env.CODEBUDDY_PATH = oldPath
+    if (oldFlag === undefined) delete process.env.CODEBUDDY_BRIDGE_BUILTIN_TOOLS
+    else process.env.CODEBUDDY_BRIDGE_BUILTIN_TOOLS = oldFlag
+    rmSync(dir, { recursive: true, force: true })
+  })
+
+  const loader = await hooks.auth.loader()
+  const post = async (body) => {
+    const response = await loader.fetch("codebuddy-cli://local/v1/messages", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    })
+    return response.json()
+  }
+  const message = await post({
+    model: "codebuddy-cli/hy3",
+    stream: false,
+    messages: [{ role: "user", content: "read a" }],
+  })
+  const joined = message.content.filter((block) => block.type === "text").map((block) => block.text).join("")
+  assert.match(joined, /\[工具\] Read \(Read \/tmp\/a\): \{"file_path":"\/tmp\/a"\} → 完成\nalpha/)
+  assert.match(joined, /first/)
+
+  process.env.CODEBUDDY_BRIDGE_BUILTIN_TOOLS = "0"
+  const silent = await post({
+    model: "codebuddy-cli/hy3",
+    stream: false,
+    messages: [
+      { role: "user", content: "read a" },
+      { role: "assistant", content: message.content },
+      { role: "user", content: "read b" },
+    ],
+  })
+  const silentText = silent.content.filter((block) => block.type === "text").map((block) => block.text).join("")
+  assert.ok(!silentText.includes("[工具]"), silentText)
+  assert.match(silentText, /second/)
+})

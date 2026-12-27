@@ -2,6 +2,7 @@
 
 ## 未发布
 
+- 宿主上执行的 CodeBuddy 原生工具（`builtin-tool`）不再静默丢弃：按 `toolCallId` 聚合流式参数增量，在工具真正执行结束（`completed` / `failed`）时以简洁正文注释输出工具名、参数与截断结果，Claude、Codex 等客户端无需承担二次执行即可看到过程。不使用 `tool_use`（会导致客户端重复执行）或 `server_tool_use`（会被 Magpie 内部转换过滤），跳过客户端桥接 MCP 调用、`ToolSearch` 以及被接管钩子拒绝的调用；可用 `CODEBUDDY_BRIDGE_BUILTIN_TOOLS=0` 关闭。
 - 修复原生工具接管钩子把客户端工具一并拦截的死循环：CodeBuddy 的 PreToolUse `matcher` 按未锚定正则匹配工具名，原先写 `Read`/`Bash` 会连 `mcp__client-tools__Read`、`mcp__client-tools__Bash` 一起拒绝，导致模型按提示改用客户端工具后再次被拒、反复重试并异常输出。现改为精确全名匹配 `^Read$`、`^Bash$` 等，只拦原生工具，放行桥接客户端工具。
 - 修复上下文压缩（compact）撞上尚未收尾的工具调用时报 HTTP 409（`this tool result belongs to a different account, model, or tool configuration`）导致压缩失败并触发 Magpie 路由组冷却的问题：当请求携带的工具结果属于另一会话配置（compact 改变了 system prompt 或工具列表）时，结束原挂起轮次并用请求自带的完整历史在新进程重放，不再直接拒绝。
 - Codex 桌面端/CLI 的工具调用不再在插件宿主内静默执行：识别 Codex 的 `exec_command`（对应 Bash，并代管 Read、Glob、Grep、WebFetch）与 `apply_patch`（对应 Edit、Write、MultiEdit），通过客户端 MCP 工具桥接回传，Codex 的 Responses 流中能看到命令与文件修改。

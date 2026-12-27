@@ -241,6 +241,8 @@ curl -N http://127.0.0.1:3425/v1/messages \
 
 设 `CODEBUDDY_BRIDGE_NATIVE_TOOLS=allow` 关闭这一接管，原生工具一律由 CLI 执行。设 `CODEBUDDY_BRIDGE_NATIVE_TOOLS=0` 则拒绝全部原生工具（此时 CLI 可能把拒绝视为本轮取消），不要同时开启 `CODEBUDDY_BRIDGE_SKIP_PERMISSIONS`。Windows 没有 `printf`，钩子不注入，原生工具行为等同于 `allow`。
 
+当客户端没有对应工具（或模型调用了客户端未声明的工具，如子代理、特定 MCP 工具）而由 CLI 在宿主上执行原生工具时，插件会把执行结果以简短的正文注释展示出来（形如 `[工具] 工具名: 参数 → 完成` 及截断后的输出），在 Claude、Codex 等客户端都能直接看到。这里不用 `tool_use` 块回传宿主已执行的工具：客户端收到 `tool_use` 会再执行一遍，而 `server_tool_use` 会被 Magpie 网关的内部转换过滤。同一次工具调用的多条流式参数增量只汇总为一条结果；经桥接回传客户端的 MCP 调用、`ToolSearch` 内部检索以及被接管钩子拒绝、从未真正执行的调用不会重复显示。设 `CODEBUDDY_BRIDGE_BUILTIN_TOOLS=0` 可关闭这类注释。
+
 插件只为会话显式提供自己的 MCP 服务，未强制 `--strict-mcp-config`。CLI 如何加载自身配置和其他 MCP 服务由 CLI 决定，本插件不提供完整配置隔离承诺。
 
 ### 慢工具与迟到结果
@@ -301,6 +303,7 @@ Magpie 的 Provider Concurrency 和本插件的进程上限是两处设置，可
 | `CODEBUDDY_BRIDGE_CATALOG_TTL_MS` | `300000` | 模型目录缓存时长 |
 | `CODEBUDDY_BRIDGE_CWD` | 宿主 `process.cwd()` | 请求未给 `metadata.cwd` 时 CLI 会话的工作目录，必须为已存在的绝对路径 |
 | `CODEBUDDY_BRIDGE_NATIVE_TOOLS` | 接管 | 客户端有同义工具时交给客户端执行（`shell` / `exec_command` 视为 `Bash`，`apply_patch` 视为 Edit/Write）；`allow` 全部交给 CLI；`0` 拒绝全部原生工具 |
+| `CODEBUDDY_BRIDGE_BUILTIN_TOOLS` | 开启 | CLI 在宿主上执行的原生工具完成后以正文注释展示；设 `0` 关闭 |
 | `CODEBUDDY_BRIDGE_SKIP_PERMISSIONS` | 关闭 | 设 `1` 添加 `--dangerously-skip-permissions`，仅用于明确可信的环境 |
 | `CODEBUDDY_AUTH_TOKEN` | 未设置 | 无账号回调时的默认 token |
 | `CODEBUDDY_AUTH_TOKEN_FILE` | 未设置 | 同上，读取裸 token 或含 `accessToken` / `auth.accessToken` 的 JSON |
