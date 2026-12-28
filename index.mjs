@@ -32,6 +32,7 @@ import { CodeBuddySignIn, POLL_INTERVAL_S, SignInError, tokenIdentity, validToke
 import { reapOrphanedAcpChildren } from "./reaper.mjs"
 import { SessionPool, prewarmEnabled } from "./session-pool.mjs"
 import { creditUsage } from "./credits.mjs"
+import { refusedWindows } from "./model-pool.mjs"
 import {
   UnsupportedContent,
   STREAM_THINKING_LEAD,
@@ -590,6 +591,28 @@ export function nativeToolSettings(shadow) {
 function accountKeyOf(token) {
   const raw = typeof token === "string" ? token : ""
   return raw ? createHash("sha256").update(raw).digest("hex").slice(0, 16) : "cli"
+}
+
+// The account a usage poll runs under: Magpie's name for it first, then the
+// token's own claims. The routing trace names the account the same way.
+function usageAccountOf(auth, token) {
+  const named = [auth?.accountId, auth?.user, auth?.uid, auth?.metadata?.name]
+    .find((value) => typeof value === "string" && value.trim())
+  if (named) return named.trim()
+  return tokenIdentity(token).name
+}
+
+async function withModelPoolWindows(usage, auth, token) {
+  try {
+    if (!usage || typeof usage !== "object" || Array.isArray(usage)) return usage
+    const account = usageAccountOf(auth, token)
+    if (!account) return usage
+    const windows = await refusedWindows(account)
+    if (!windows.length) return usage
+    return { ...usage, windows: [...(Array.isArray(usage.windows) ? usage.windows : []), ...windows] }
+  } catch {
+    return usage
+  }
 }
 
 /** A token as the account it belongs to: who, and when it stops working. */
@@ -1958,10 +1981,10 @@ export const CodeBuddyCliPlugin = async () => {
       // back to the machine's login when a configured account lacks credentials.
       async usage(getAuth) {
         try {
-          if (typeof getAuth !== "function") return creditUsage(readToken())
-          const auth = await getAuth()
-          const token = validToken(auth?.access ?? auth?.key)
-          return creditUsage(token, { uid: auth?.uid ?? auth?.metadata?.uid })
+          const auth = typeof getAuth === "function" ? await getAuth() : undefined
+          const token = validToken(auth?.access ?? auth?.key ?? (typeof getAuth === "function" ? "" : readToken()))
+          const usage = await creditUsage(token, { uid: auth?.uid ?? auth?.metadata?.uid })
+          return await withModelPoolWindows(usage, auth, token)
         } catch {
           return { error: "无法读取此 CodeBuddy 账号的授权，请重新授权。", signIn: "kept" }
         }
@@ -2084,6 +2107,7 @@ export const _internal = {
   PROVIDER_ID,
   VIRTUAL_BASE,
   childEnv,
+  usageAccountOf,
   modelsFromSession,
   resolveModel,
   handleMessages,

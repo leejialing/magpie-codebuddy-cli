@@ -12,6 +12,7 @@
     "acp.mjs",
     "accounts.mjs",
     "credits.mjs",
+    "model-pool.mjs",
     "mcp-bridge.mjs",
     "translate.mjs",
     "session-pool.mjs",
