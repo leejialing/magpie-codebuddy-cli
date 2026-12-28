@@ -121,3 +121,40 @@ test('concurrent account refreshes use only their own scoped credentials', async
   assert.ok(missing.error && failed.error)
   assert.equal(seen.length, 2, 'a broken scoped account must never fall back to machine credentials')
 })
+
+test('gift and trial packs are free quota, with what lapses soonest and how much', async () => {
+  const day = 86400000
+  const bonus = { SubProductCode: 'sp_tcaca_codebuddyide_bonus_pack',
+    SubProductName: '腾讯云代码助手 (IDE) - 赠送包', PackageName: 'Buddy AI个人国内运营裂变包' }
+  const trial = { SubProductCode: 'sp_tcaca_codebuddy_ide',
+    SubProductName: '腾讯云代码助手 (IDE)', PackageName: 'Buddy AI个人体验版' }
+  const rows = () => [
+    grant(100, 30, { ...bonus, ResourceId: 'a', DeductionEndTime: now + day }),
+    grant(10, 5, { ...bonus, ResourceId: 'b', DeductionEndTime: now + day }),
+    grant(50, 50, { ...trial, ResourceId: 'c', DeductionEndTime: now + 3 * day }),
+  ]
+  const usage = await creditUsage(token('A'), { now, fetch: async () => response(rows()) })
+  const w = usage.windows[0]
+  assert.equal(w.free, true)
+  assert.equal(w.runsOutAt, new Date(now + day).toISOString())
+  assert.equal(w.runsOut, 35)
+  assert.equal(w.limit, 160)
+  assert.equal(w.amount, 75)
+})
+
+test('a paid pack left beside free packs keeps the window paid, and the expiry still applies', async () => {
+  const day = 86400000
+  const gift = { SubProductName: '腾讯云代码助手 (IDE) - 赠送包' }
+  const paid = { SubProductName: '腾讯云代码助手 (IDE)', PackageName: 'Buddy AI个人版' }
+  const mixed = await creditUsage(token('A'), { now, fetch: async () => response([
+    grant(100, 40, { ...gift, ResourceId: 'g', DeductionEndTime: now + day }),
+    grant(100, 60, { ...paid, ResourceId: 'p', DeductionEndTime: now + 2 * day }),
+  ]) })
+  assert.equal(mixed.windows[0].free, undefined)
+  assert.equal(mixed.windows[0].runsOutAt, new Date(now + day).toISOString())
+
+  const paidOnly = await creditUsage(token('A'), { now, fetch: async () => response([
+    grant(100, 60, { ...paid, ResourceId: 'p', DeductionEndTime: now + 2 * day }),
+  ]) })
+  assert.equal(paidOnly.windows[0].free, undefined)
+})

@@ -22,6 +22,13 @@ const firstAmount = (row, keys) => {
 }
 const round = value => Number(value.toFixed(8))
 const display = value => new Intl.NumberFormat('zh-CN', { maximumFractionDigits: 2 }).format(value)
+// A pack given for nothing (a bonus/gift pack or a trial) is free quota: a
+// window whose credits left are all such packs is told as free, so routing that
+// spends free quota first (FreeFirst, FreeExpiring) counts the account as free
+// and orders it by when those credits lapse (runsOutAt). A paid pack's left is
+// never counted free, whatever its plan.
+const freePack = row => [row.SubProductCode, row.SubProductName, row.PackageCode, row.PackageName]
+  .some(value => typeof value === 'string' && /bonus|trial|gift|free|赠送|体验|免费/i.test(value))
 const chinaTime = date => new Intl.DateTimeFormat('sv-SE', {
   timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit',
   hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23',
@@ -63,7 +70,7 @@ export async function creditUsage(token, { uid, fetch: fetcher = globalThis.fetc
   const to = chinaTime(new Date(now + 100 * 366 * 86400000))
   const seen = new Set()
   let total = 0, remaining = 0, count = 0, expected
-  let runsOutAt = 0
+  let runsOutAt = 0, lapsing = 0, freeLeft = false, paidLeft = false
   try {
     for (let page = 1; page <= MAX_PAGES; page++) {
       const response = await fetcher(ENDPOINT, {
@@ -113,7 +120,14 @@ export async function creditUsage(token, { uid, fetch: fetcher = globalThis.fetc
           total += size
           remaining += left
           if (!Number.isFinite(total) || total > Number.MAX_SAFE_INTEGER) return fail('积分数值超出安全范围。')
-          if (left > 0 && end > now && (!runsOutAt || end < runsOutAt)) runsOutAt = end
+          if (left > 0) {
+            if (freePack(row)) freeLeft = true
+            else paidLeft = true
+            if (Number.isFinite(end) && end > now) {
+              if (!runsOutAt || end < runsOutAt) { runsOutAt = end; lapsing = left }
+              else if (end === runsOutAt) lapsing += left
+            }
+          }
         }
         count++
       }
@@ -130,7 +144,8 @@ export async function creditUsage(token, { uid, fetch: fetcher = globalThis.fetc
         const window = { name: '积分', used: total > 0 ? 100 * used / total : 100,
           amount: used, limit: total, unit: 'credits',
           display: `剩余 ${display(remaining)} / ${display(total)} 点`,
-          ...(runsOutAt ? { runsOutAt: new Date(runsOutAt).toISOString() } : {}),
+          ...(runsOutAt ? { runsOutAt: new Date(runsOutAt).toISOString(), runsOut: round(lapsing) } : {}),
+          ...(freeLeft && !paidLeft ? { free: true } : {}),
         }
         return { ...base, windows: [window] }
       }
