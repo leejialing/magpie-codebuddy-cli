@@ -8,7 +8,7 @@ import fs from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
-import { CodeBuddySession, openCodeBuddySession } from '../acp.mjs'
+import { AcpTurnError, CodeBuddySession, openCodeBuddySession, turnErrorOf } from '../acp.mjs'
 
 function fakeChild(pid = 987654321) {
   const child = new EventEmitter()
@@ -192,6 +192,37 @@ for (const stage of ['initialize', 'session/new']) {
     await waitUntilStopped(pid)
   })
 }
+
+test('turnErrorOf retains the business code, category, and reset facts', () => {
+  const quotaExceed = { subject: 'hy3', consumed: 100, limit: 100, cycleEnd: 1793618222 }
+  const error = turnErrorOf({
+    _meta: {
+      'codebuddy.ai/errorMessage': JSON.stringify({
+        code: -32000,
+        message: '该模型已达到使用限额',
+        data: { statusCode: 403, code: 14024, category: 'quota', resetAt: 1793618222, quotaExceed },
+      }),
+    },
+  })
+  assert.ok(error instanceof AcpTurnError)
+  assert.equal(error.status, 403)
+  assert.equal(error.bizCode, 14024)
+  assert.equal(error.category, 'quota')
+  assert.equal(error.resetAt, 1793618222)
+  assert.deepEqual(error.quotaExceed, quotaExceed)
+
+  const fallback = turnErrorOf({
+    _meta: {
+      'codebuddy.ai/errorMessage': JSON.stringify({
+        code: -32000,
+        message: 'This model has reached its usage limit',
+        data: { bizCode: '14024' },
+      }),
+    },
+  })
+  assert.equal(fallback.status, 0, 'negative JSON-RPC code must not become the HTTP status')
+  assert.equal(fallback.bizCode, 14024)
+})
 
 test('ACP stop terminates the POSIX process group including descendants', { skip: process.platform === 'win32' }, async (t) => {
   const { directory, script } = await temporaryCli(t)

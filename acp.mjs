@@ -28,11 +28,14 @@ export class AcpProtocolError extends Error {
 // A failure CodeBuddy reported inside a prompt result, carrying the HTTP status
 // its backend answered with so the caller can pass it on to the client.
 export class AcpTurnError extends Error {
-  constructor(message, { status = 0, category = "" } = {}) {
+  constructor(message, { status = 0, category = "", bizCode = 0, resetAt = null, quotaExceed = null } = {}) {
     super(message)
     this.name = "AcpTurnError"
     this.status = status
     this.category = category
+    this.bizCode = bizCode
+    this.resetAt = resetAt
+    this.quotaExceed = quotaExceed
   }
 }
 
@@ -51,6 +54,11 @@ const text = (value) => (typeof value === "string" ? value : "")
 const count = (value) => {
   const number = Number(value)
   return Number.isFinite(number) && number > 0 ? Math.round(number) : 0
+}
+const codeOf = (value) => {
+  if (value === undefined || value === null || value === "") return 0
+  const number = Number(value)
+  return Number.isFinite(number) && number !== 0 ? Math.round(number) : 0
 }
 
 // The error CodeBuddy puts in a prompt result. Its value is JSON in a string;
@@ -71,8 +79,11 @@ export function turnErrorOf(result) {
   const data = isObject(payload.data) ? payload.data : {}
   const status = count(data.statusCode) || count(payload.code) || count(payload.status) || 0
   const category = text(data.category) || text(payload.category)
+  const bizCode = codeOf(data.code) || codeOf(data.bizCode) || codeOf(payload.bizCode)
+  const resetAt = data.resetAt ?? payload.resetAt ?? null
+  const quotaExceed = isObject(data.quotaExceed) ? data.quotaExceed : isObject(payload.quotaExceed) ? payload.quotaExceed : null
   const message = text(payload.message) || text(payload.detail) || text(payload.error) || "CodeBuddy request failed"
-  return new AcpTurnError(message, { status, category })
+  return new AcpTurnError(message, { status, category, bizCode, resetAt, quotaExceed })
 }
 
 // The token counts one usage_update carries. CodeBuddy sends them per internal

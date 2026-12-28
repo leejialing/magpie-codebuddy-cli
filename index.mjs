@@ -1335,7 +1335,7 @@ function toolResultsOf(body, bridge) {
 
 // ---- the HTTP surface ----------------------------------------------------
 
-function jsonError(status, message, code, extra) {
+function jsonError(status, message, code, extra, extraHeaders) {
   return new Response(
     JSON.stringify({
       type: "error",
@@ -1352,9 +1352,84 @@ function jsonError(status, message, code, extra) {
         "Content-Type": "application/json",
         // SDKs that honour this stop retrying a request that cannot succeed.
         ...([400, 401, 409].includes(status) ? { "x-should-retry": "false" } : {}),
+        ...(extraHeaders ?? {}),
       },
     },
   )
+}
+
+const MODEL_POOL_LIMIT = /该模型已(到达|达到)使用限额|reached its usage limit|usage limit of this model/i
+
+// A per-model token/pool refusal (business code 14024, category quota) is a
+// model-level rate limit, not a rejected account: Magpie must rest the model
+// until the reset instead of signing the account in again.
+function isModelPoolRefusal(error) {
+  if (!error) return false
+  if (Number(error.bizCode) === 14024) return true
+  if (String(error.category ?? "").toLowerCase() === "quota") return true
+  return MODEL_POOL_LIMIT.test(String(error.message ?? ""))
+}
+
+// Reset instants may arrive as unix seconds (or milliseconds) or an ISO-ish
+// string. NaN when the value is not one of those.
+function instantOf(value) {
+  if (value === undefined || value === null || value === "") return NaN
+  if (typeof value === "number") return Number.isFinite(value) ? (value > 1e11 ? value : value * 1000) : NaN
+  if (typeof value === "string") {
+    const numeric = Number(value)
+    if (value.trim() !== "" && Number.isFinite(numeric)) return numeric > 1e11 ? numeric : numeric * 1000
+    return Date.parse(value)
+  }
+  return NaN
+}
+
+function utcOffsetMinutes(source) {
+  const match = /\b(?:UTC|GMT)\s*([+-])\s*(\d{1,2})(?::?(\d{2}))?\b/i.exec(String(source ?? ""))
+  if (!match) return null
+  const minutes = Number(match[2]) * 60 + Number(match[3] ?? 0)
+  if (minutes > 14 * 60) return null
+  return match[1] === "-" ? -minutes : minutes
+}
+
+// The instant a vendor refusal names in its message. An offset must be spelled
+// out there; guessing one puts the reset hours away from the real instant.
+function resetFromMessage(message) {
+  const source = String(message ?? "")
+  const at =
+    /reset at\s+(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2}):(\d{2})/i.exec(source) ||
+    /将在\s*(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2}):(\d{2})/.exec(source)
+  if (!at) return NaN
+  const offset = utcOffsetMinutes(source)
+  if (offset === null) return NaN
+  return Date.UTC(+at[1], +at[2] - 1, +at[3], +at[4], +at[5], +at[6]) - offset * 60000
+}
+
+function retryAfterOf(error, now = Date.now()) {
+  const quota = error?.quotaExceed && typeof error.quotaExceed === "object" ? error.quotaExceed : {}
+  const reset =
+    [instantOf(error?.resetAt), instantOf(quota.cycleEnd), resetFromMessage(error?.message)]
+      .find((value) => Number.isFinite(value)) ?? NaN
+  if (!Number.isFinite(reset)) return 0
+  const seconds = Math.ceil((reset - now) / 1000)
+  return seconds > 0 ? seconds : 0
+}
+
+function turnErrorResponse(error, rejectedMessage) {
+  if (isModelPoolRefusal(error)) {
+    const retryAfter = retryAfterOf(error)
+    return jsonError(
+      429,
+      String(error?.message ?? error ?? "CodeBuddy request failed"),
+      undefined,
+      undefined,
+      retryAfter ? { "Retry-After": String(retryAfter) } : undefined,
+    )
+  }
+  const status = error?.status === 401 || error?.status === 403 ? 401 : error?.status || 502
+  const message = status === 401
+    ? rejectedMessage
+    : String(error?.message ?? error ?? "CodeBuddy request failed")
+  return jsonError(status, message)
 }
 
 async function handleCountTokens(body) {
@@ -1679,12 +1754,10 @@ async function handleMessages(body, signal, bridge, authToken, headers) {
     const first = await session.peekNext(envNumber("CODEBUDDY_BRIDGE_FIRST_EVENT_MS", 2500), signal)
     if (first?.type === "turn-error") {
       await bridge.retireTurn(session.turn).catch(() => {})
-      const error = first.error
-      const status = error?.status === 401 || error?.status === 403 ? 401 : error?.status || 502
-      const message = status === 401
-        ? "CodeBuddy rejected the account. Sign in to this account again in Magpie's Providers page."
-        : String(error?.message ?? error ?? "CodeBuddy request failed")
-      return jsonError(status, message)
+      return turnErrorResponse(
+        first.error,
+        "CodeBuddy rejected the account. Sign in to this account again in Magpie's Providers page.",
+      )
     }
   } catch (error) {
     await bridge.retireTurn(session.turn).catch(() => {})
@@ -1940,12 +2013,10 @@ export const CodeBuddyCliPlugin = async () => {
             if (error instanceof UnsupportedContent) return jsonError(400, error.message)
             if (error instanceof AcpCancelledError) return jsonError(499, "the request was cancelled")
             if (error instanceof AcpTurnError) {
-              const status = error.status === 401 || error.status === 403 ? 401 : error.status || 502
-              const message =
-                status === 401
-                  ? "CodeBuddy rejected this account. Sign in to it again from Magpie's Providers page, or run `codebuddy` in a terminal and use /login."
-                  : error.message
-              return jsonError(status, message)
+              return turnErrorResponse(
+                error,
+                "CodeBuddy rejected this account. Sign in to it again from Magpie's Providers page, or run `codebuddy` in a terminal and use /login.",
+              )
             }
             return jsonError(error?.statusCode ?? 502, error?.message ?? "CodeBuddy request failed")
           }

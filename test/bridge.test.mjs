@@ -72,7 +72,7 @@ async function ask(hooks, body, headers = {}) {
     body: JSON.stringify(body),
   })
   const text = await response.text()
-  return { status: response.status, events: response.ok ? parseEvents(text) : null, text }
+  return { status: response.status, events: response.ok ? parseEvents(text) : null, text, headers: response.headers }
 }
 
 function blocksOf(events) {
@@ -551,6 +551,105 @@ test("an authentication failure becomes a 401 the client can act on", async (t) 
     messages: [{ role: "user", content: "hi" }],
   })
   assert.equal(status, 401)
+  assert.match(text, /sign in/i)
+})
+
+function utc8Stamp(ms) {
+  return new Date(ms + 8 * 3600 * 1000).toISOString().slice(0, 19).replace("T", " ")
+}
+
+async function askQuota(t, prompts) {
+  const { dir, launcher } = fakeLaunch({ prompts })
+  cleanups.push(() => rmSync(dir, { recursive: true, force: true }))
+  process.env.CODEBUDDY_PATH = launcher
+  t.after(() => {
+    delete process.env.CODEBUDDY_PATH
+    cleanupAll()
+  })
+  const { CodeBuddyCliPlugin } = await import("../index.mjs")
+  const hooks = await CodeBuddyCliPlugin()
+  t.after(() => hooks.dispose?.())
+  return ask(hooks, {
+    model: "codebuddy-cli/hy3",
+    max_tokens: 100,
+    stream: true,
+    messages: [{ role: "user", content: "hi" }],
+  })
+}
+
+test("a 14024 model-pool refusal with a 403 status is reported as a 429 with the vendor reset", async (t) => {
+  const resetMs = Date.now() + 3600 * 1000
+  const message = `该模型已到达使用限额，将在 ${utc8Stamp(resetMs)} UTC+8 重置，您也可以切换其他模型继续使用。`
+  const { status, text, headers } = await askQuota(t, [{
+    stopReason: "refusal",
+    outcome: "FAILED_MODEL_REQUEST",
+    errorMessage: {
+      code: -32000,
+      message,
+      data: { statusCode: 403, code: 14024, category: "quota" },
+    },
+  }])
+  assert.equal(status, 429)
+  assert.equal(JSON.parse(text).error.message, message)
+  const retryAfter = Number(headers.get("retry-after"))
+  assert.ok(Number.isInteger(retryAfter), `Retry-After must be an integer, got ${headers.get("retry-after")}`)
+  const expected = Math.ceil((resetMs - Date.now()) / 1000)
+  assert.ok(Math.abs(retryAfter - expected) <= 5, `Retry-After ${retryAfter} should be near ${expected}`)
+})
+
+test("a 14024 model-pool refusal with a 429 status keeps resetAt as Retry-After", async (t) => {
+  const resetMs = Date.now() + 3600 * 1000
+  const message = "This model has reached its usage limit"
+  const { status, text, headers } = await askQuota(t, [{
+    stopReason: "refusal",
+    outcome: "FAILED_MODEL_REQUEST",
+    errorMessage: {
+      code: -32000,
+      message,
+      data: {
+        statusCode: 429,
+        code: 14024,
+        category: "quota",
+        resetAt: Math.floor(resetMs / 1000),
+        quotaExceed: { subject: "hy3", consumed: 100, limit: 100, cycleEnd: Math.floor(resetMs / 1000) },
+      },
+    },
+  }])
+  assert.equal(status, 429)
+  assert.equal(JSON.parse(text).error.message, message)
+  const retryAfter = Number(headers.get("retry-after"))
+  const expected = Math.ceil((resetMs - Date.now()) / 1000)
+  assert.ok(Math.abs(retryAfter - expected) <= 5, `Retry-After ${retryAfter} should be near ${expected}`)
+})
+
+test("a 14024 model-pool refusal with no reset time has no Retry-After", async (t) => {
+  const message = "该模型已达到使用限额"
+  const { status, text, headers } = await askQuota(t, [{
+    stopReason: "refusal",
+    outcome: "FAILED_MODEL_REQUEST",
+    errorMessage: {
+      code: -32000,
+      message,
+      data: { statusCode: 403, code: 14024, category: "quota" },
+    },
+  }])
+  assert.equal(status, 429)
+  assert.equal(JSON.parse(text).error.message, message)
+  assert.equal(headers.get("retry-after"), null)
+})
+
+test("a plain auth 403 is still reported as a 401 account rejection", async (t) => {
+  const { status, text } = await askQuota(t, [{
+    stopReason: "refusal",
+    outcome: "FAILED_MODEL_REQUEST",
+    errorMessage: {
+      code: -32000,
+      message: "Authentication required",
+      data: { statusCode: 403, category: "auth" },
+    },
+  }])
+  assert.equal(status, 401)
+  assert.match(text, /rejected the account/i)
   assert.match(text, /sign in/i)
 })
 
